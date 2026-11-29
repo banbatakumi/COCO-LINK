@@ -86,3 +86,82 @@ def test_publisher_reaches_operator(field_cfg):
         pub.close()
         wm.close()
         fleet.close()
+
+
+# ---------------------------------------------------------------- PROJECT_REVIEW L1 / O3 / O4 / F5
+def test_latest_frame_grabber_drops_stale_frames():
+    import threading
+    import time
+
+    from coco_link.vision.sources import LatestFrameGrabber
+
+    class FakeCap:
+        def __init__(self):
+            self.n = 0
+            self.lock = threading.Lock()
+
+        def grab(self):
+            time.sleep(0.002)
+            with self.lock:
+                self.n += 1
+            return True
+
+        def retrieve(self):
+            with self.lock:
+                return True, np.full((2, 2), self.n, np.uint8)
+
+        def release(self):
+            pass
+
+    g = LatestFrameGrabber(FakeCap())
+    try:
+        ok, f1, _ = g.read()
+        time.sleep(0.05)                       # 処理が遅い間にフレームが進む
+        ok, f2, _ = g.read()
+        assert ok and int(f2[0, 0]) - int(f1[0, 0]) > 5     # 溜まった古いものではなく最新
+        assert g.dropped > 0
+    finally:
+        g.release()
+
+
+def test_calibration_smoothing_reduces_corner_jitter(field_cfg):
+    import cv2
+    img, _ = render(SyntheticScene(field_cfg=field_cfg, robots=ROBOTS, objects=OBJECTS, tilt=0.03))
+    rng = np.random.default_rng(0)
+
+    def run(alpha):
+        pipe = VisionPipeline(field_cfg, marker_height=0.0, calib_smoothing=alpha)
+        xs = []
+        for _ in range(30):
+            shift = rng.normal(0, 0.7, 2)
+            M = np.float32([[1, 0, shift[0]], [0, 1, shift[1]]])
+            frame = cv2.warpAffine(img, M, (img.shape[1], img.shape[0]), borderMode=cv2.BORDER_REPLICATE)
+            # ロボットは動かさず、四隅マーカーの検出だけが揺れる状況を作るため、校正後に元画像で測る
+            pipe.process(frame)
+            pipe.auto_calibrate = False
+            xs.append(next(r.x for r in pipe.process(img).world.robots if r.id == 1))
+            pipe.auto_calibrate = True
+        return float(np.std(xs))
+    assert run(0.2) < run(1.0)
+
+
+def test_color_detection_on_half_scale_matches_full(field_cfg):
+    img, _ = render(SyntheticScene(field_cfg=field_cfg, robots=ROBOTS, objects=OBJECTS, tilt=0.03))
+    full = VisionPipeline(field_cfg, marker_height=0.0, color_scale=1.0).process(img).world
+    half = VisionPipeline(field_cfg, marker_height=0.0, color_scale=0.5).process(img).world
+    for attr in ("persons", "obstacles", "cargo"):
+        a, b = getattr(full, attr)[0], getattr(half, attr)[0]
+        assert math.hypot(a.x - b.x, a.y - b.y) < 0.01 and b.r == pytest.approx(a.r, rel=0.1)
+
+
+def test_step_latencies():
+    from coco_link.vision.latency import step_latencies
+    times = [i / 60 for i in range(600)]          # 60 fps, 10 s
+    commands = [1.0, 3.0, 5.0]
+    bright = []
+    for t in times:
+        lit = any(c + 0.12 <= t < c + 1.0 for c in commands)    # 指令から 120 ms 後に明るくなる
+        bright.append(200.0 if lit else 20.0)
+    res = step_latencies(times, bright, commands)
+    assert res.n == 3 and all(118 <= v <= 137 for v in res.samples_ms)
+    assert "中央値" in res.summary()

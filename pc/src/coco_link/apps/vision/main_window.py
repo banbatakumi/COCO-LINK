@@ -227,7 +227,8 @@ class VisionWindow(QMainWindow):
         self.video.show_image(img)
         ws = res.world
         cal = self.pipeline.calib.source if self.pipeline.calib else "未校正"
-        self.info.setText(f"FPS {self.worker.fps:5.1f}   処理 {res.process_ms:5.1f} ms\n"
+        dropped = getattr(self.worker.source, "dropped", 0)
+        self.info.setText(f"FPS {self.worker.fps:5.1f}   処理 {res.process_ms:5.1f} ms   落とした {dropped}\n"
                           f"遅延(推定) {ws.latency_ms:5.1f} ms   送信 {self.worker.sent}\n"
                           f"校正: {cal}   マーカー {len(res.markers)} 個")
         lines = [f"robot #{r.id}: x={r.x:.3f} y={r.y:.3f} θ={math.degrees(r.th):+.1f}° conf={r.conf:.2f}"
