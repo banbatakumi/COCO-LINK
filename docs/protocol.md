@@ -41,6 +41,7 @@ Robot                                     Operator
 2. 操作GUIは `hello` の送信元 `(IP, port)` を、そのロボットへの送信先として記録する。
 3. ロボットは、自分宛てに正しいメッセージを送ってきた最後の送信元を operator アドレスとして記憶し、以降 `telemetry` をそこへ unicast する。
 4. operator 未確定の間、ロボットは `telemetry` を送らない（`hello` のみ）。
+   operator 確定後は `hello` もその operator へ unicast する。operator から 3 s 何も届かなければ未確定に戻り、`hello` を `operator_host` 宛てに戻す。
 5. 操作GUIは 2 秒間何も受信しないロボットを「切断」として表示する。
 
 ## 3. 共通エンベロープ
@@ -61,6 +62,7 @@ Robot                                     Operator
 ```
 
 未知の `type`・未知のキーは **無視** する（前方互換）。
+数値に `NaN` / `Infinity` を含むメッセージ、エンベロープの型が違うメッセージ（`seq` が文字列など）は **破棄** する。
 
 ## 4. 座標系と単位
 

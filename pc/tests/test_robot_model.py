@@ -137,3 +137,83 @@ def test_randomized_params_reproducible():
     a = RobotParams().randomized(random.Random(1))
     b = RobotParams().randomized(random.Random(1))
     assert a == b and a != RobotParams()
+
+
+# ---------------------------------------------------------------- 異常系 (PROJECT_REVIEW B1/B3/B5)
+def test_wheel_then_watchdog_does_not_jump():
+    """cmd_vel → cmd_wheel(0,0) → 指令途絶 で、古い目標速度から急発進しない (B1)."""
+    fw, plant = make()
+    for _ in range(20):
+        fw.handle_message(m.CmdVel(vx=0.3, wz=0.0))
+        run(fw, plant, 0.05)
+    for _ in range(10):
+        fw.handle_message(m.CmdWheel(0.0, 0.0))
+        run(fw, plant, 0.05)
+    peak = 0.0
+    for _ in range(80):     # 0.8 s: ウォッチドッグで IDLE へ
+        run(fw, plant, DT)
+        peak = max(peak, abs(fw.applied[0]), abs(fw.applied[1]))
+    assert fw.state == m.STATE_IDLE
+    assert peak < 0.2
+    assert abs(plant.vx) < 0.02
+
+
+def test_wheel_to_vel_starts_from_current_speed():
+    fw, plant = make()
+    for _ in range(10):
+        fw.handle_message(m.CmdWheel(0.0, 0.0))
+        run(fw, plant, 0.05)
+    fw.handle_message(m.CmdVel(vx=0.0, wz=0.0))
+    run(fw, plant, 0.2)
+    assert max(abs(fw.applied[0]), abs(fw.applied[1])) < 0.05
+
+
+def test_fault_cannot_be_escaped_by_estop():
+    """FAULT から estop → clear_estop で IDLE に抜けられない (B3)."""
+    fw = FirmwareModel(1)
+    bad = SensorInputs(faults=["enc_l"], batt_adc_v=2.4)
+    fw.tick(DT, bad)
+    assert fw.state == m.STATE_FAULT
+    fw.handle_message(m.EStop())
+    fw.handle_message(m.ClearEStop())
+    fw.tick(DT, bad)
+    assert fw.state == m.STATE_FAULT
+    fw.handle_message(m.CmdVel(vx=0.2))
+    assert fw.state == m.STATE_FAULT
+
+
+def test_runtime_fault_stops_robot():
+    fw, plant = make()
+    fw.handle_message(m.CmdVel(vx=0.2))
+    run(fw, plant, 0.1)
+    assert fw.state == m.STATE_RUNNING
+    fw.tick(DT, SensorInputs(faults=["enc_r"], batt_adc_v=2.4))
+    assert fw.state == m.STATE_FAULT
+    assert fw.tick(DT, SensorInputs(faults=["enc_r"], batt_adc_v=2.4)) == (0.0, 0.0)
+
+
+def test_encoder_stall_is_detected_and_cleared():
+    """duty を出しているのに車輪が回らない → enc_stall → FAULT. clear_estop で解除."""
+    fw = FirmwareModel(1)
+    s = SensorInputs(batt_adc_v=2.4)      # エンコーダ値が変わらない（固着）
+    fw.tick(DT, s)
+    for _ in range(150):
+        fw.handle_message(m.CmdWheel(0.8, 0.8))
+        fw.tick(DT, s)
+    assert fw.state == m.STATE_FAULT
+    assert "enc_stall_l" in fw.telemetry().faults
+    fw.handle_message(m.ClearEStop())
+    assert fw.state == m.STATE_IDLE
+    assert "enc_stall_l" not in fw.telemetry().faults
+
+
+def test_non_finite_commands_are_ignored():
+    """NaN/Inf を含む指令は捨てる。clamp も NaN を通さない (B5)."""
+    fw, plant = make()
+    rx = fw.rx_count
+    fw.handle_message(m.CmdVel(vx=float("nan"), wz=0.0))
+    fw.handle_message(m.CmdWheel(float("inf"), 0.0))
+    assert fw.rx_count == rx and fw.state == m.STATE_IDLE
+    fw.handle_message(m.CmdVel(vx=0.1, wz=0.0))
+    run(fw, plant, 0.3)
+    assert all(math.isfinite(d) for d in fw.applied)
