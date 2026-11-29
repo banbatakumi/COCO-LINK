@@ -10,6 +10,7 @@ from ..common.config import NetworkConfig
 from ..net import UdpEndpoint
 from ..protocol import fit_world_state
 from .engine import PHYSICS_HZ, SimEngine
+from .netem import ImpairedLink, NetImpairment
 from .virtual_robot_node import VirtualRobotNode
 from .vision_emulator import VisionEmulator
 
@@ -23,7 +24,8 @@ class SimRunner:
     """
 
     def __init__(self, engine: SimEngine, net: NetworkConfig | None = None, speed: float = 1.0,
-                 network: bool = True, vision: VisionEmulator | None = None):
+                 network: bool = True, vision: VisionEmulator | None = None,
+                 impairment: NetImpairment | None = None):
         self.engine = engine
         self.net = net or NetworkConfig.load()
         self.speed = speed
@@ -31,6 +33,8 @@ class SimRunner:
         self.network = network
         self.vision = vision or VisionEmulator(engine)
         self.nodes: dict[int, VirtualRobotNode] = {}
+        self.impairment = impairment or NetImpairment()      # ロボット通信とビジョン送信の劣化 (L8)
+        self._vision_link = ImpairedLink(self.impairment, seed=999)
         self._vision_ep = UdpEndpoint("vision", self.net.bind_host, 0, name="sim-vision") if network else None
         self._thread: threading.Thread | None = None
         self._running = False
@@ -59,7 +63,7 @@ class SimRunner:
             ids = set(self.engine.robots)
         for rid in ids - set(self.nodes):
             try:
-                self.nodes[rid] = VirtualRobotNode(self.engine, rid, self.net).start()
+                self.nodes[rid] = VirtualRobotNode(self.engine, rid, self.net, impairment=self.impairment).start()
             except OSError as e:
                 log.error("robot %d: port bind failed: %s", rid, e)
                 self.engine.remove_robot(rid)
@@ -80,7 +84,12 @@ class SimRunner:
                     self.engine.step(dt)
                     for node in list(self.nodes.values()):
                         node.update(dt)
-                    for ws in self.vision.update(dt, self.engine.t):
+                    frames = self.vision.update(dt, self.engine.t)
+                    if self.impairment.enabled:
+                        for ws in frames:
+                            self._vision_link.submit(ws, time.monotonic())
+                        frames = self._vision_link.due(time.monotonic())
+                    for ws in frames:
                         if self._vision_ep:
                             self._vision_ep.send(fit_world_state(ws), (self.net.operator_host, self.net.operator_vision_port))
                 next_t += dt / max(self.speed, 1e-3)

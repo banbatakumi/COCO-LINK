@@ -7,6 +7,12 @@ from pathlib import Path
 from ..common.config import load_yaml, save_yaml
 from ..common.geometry import Pose2D
 from .engine import SimEngine
+from .netem import NetImpairment
+
+
+def load_network_impairment(path: str | Path) -> NetImpairment:
+    """シナリオの network: {latency_ms, jitter_ms, loss, duplicate}（無ければ劣化なし）."""
+    return NetImpairment.from_dict(load_yaml(path).get("network"))
 
 
 def load_scenario(engine: SimEngine, path: str | Path) -> None:

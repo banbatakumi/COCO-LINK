@@ -14,8 +14,9 @@ from pathlib import Path
 
 from ...common.config import NetworkConfig
 from ...sim.engine import SimConfig, SimEngine
+from ...sim.netem import NetImpairment
 from ...sim.runner import SimRunner
-from ...sim.scenario import load_scenario
+from ...sim.scenario import load_network_impairment, load_scenario
 
 
 def parse_args(argv=None):
@@ -26,6 +27,9 @@ def parse_args(argv=None):
     ap.add_argument("--spread", type=float, default=0.10, help="個体差の大きさ（0 で全台公称値）")
     ap.add_argument("--speed", type=float, default=1.0, help="実時間に対する速度倍率")
     ap.add_argument("--operator-host", help="operator の IP（既定は config/network.yaml）")
+    ap.add_argument("--net-latency", type=float, help="通信の片道遅延 [ms]（実機の Wi-Fi を模擬）")
+    ap.add_argument("--net-jitter", type=float, help="遅延の揺らぎ ±[ms]")
+    ap.add_argument("--net-loss", type=float, help="パケットロス率 0〜1")
     ap.add_argument("--headless", action="store_true", help="GUI なしで実行")
     ap.add_argument("--quit-after", type=float, help="指定秒数後に終了（テスト用）")
     ap.add_argument("--screenshot", type=Path, help="終了時にウィンドウを PNG 保存（テスト用）")
@@ -42,7 +46,13 @@ def main(argv=None) -> int:
         load_scenario(engine, args.scenario)
     for _ in range(args.robots):
         engine.add_robot()
-    runner = SimRunner(engine, net, speed=args.speed).start()
+    imp = load_network_impairment(args.scenario) if args.scenario else NetImpairment()
+    for key, val in (("latency_ms", args.net_latency), ("jitter_ms", args.net_jitter), ("loss", args.net_loss)):
+        if val is not None:
+            setattr(imp, key, val)
+    runner = SimRunner(engine, net, speed=args.speed, impairment=imp).start()
+    if imp.enabled:
+        print(f"network impairment: latency {imp.latency_ms} ms ± {imp.jitter_ms} ms, loss {imp.loss:.0%}")
 
     if args.headless:
         print(f"simulator running headless: {len(engine.robots)} robots -> {net.operator_host}")

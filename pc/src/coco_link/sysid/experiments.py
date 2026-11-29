@@ -172,8 +172,7 @@ class StepResponse(Experiment):
         return segs
 
     def estimate(self, rec, ctx):
-        with rec.lock:
-            s = [x for x in rec.telemetry if x.phase.startswith(("pre", "step", "rest"))]
+        s = [x for x in rec.ordered_telemetry() if x.phase.startswith(("pre", "step", "rest"))]
         t = np.array([x.t_robot for x in s])
         v = np.array([x.batt_v for x in s])
         v_nom = ctx.params.batt_nominal_v

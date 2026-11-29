@@ -37,6 +37,10 @@ class SysIdRunner:
         self._seg_idx = 0
         self._seg_t = 0.0
         self._saved_telemetry_hz = 50.0
+        self._waiting_params_t: float | None = None     # get_params の応答待ち（開始前）
+        self._pending_restore: float | None = None      # 戻したいテレメトリ周期（届いたことを params で確認する）
+        self._restore_tries = 0
+        self._restore_t = 0.0
         core.fleet.listeners.append(self._on_robot_msg)
         core.world_model.listeners.append(self._on_world)
         core.set_override(self)
@@ -52,12 +56,22 @@ class SysIdRunner:
         self.results = {}
         self.log = [f"ロボット #{robot_id} の同定を開始: {', '.join(self.queue)}"]
         self.core.fleet.request_params(robot_id)
+        # 元のテレメトリ周期を正しく戻せるよう、get_params の応答を待ってから始める（最大 1 s, B15）
+        self._pending_restore = None
+        self._waiting_params_t = 0.0 if "telemetry_hz" not in self.ctx.fw_params else None
+        if self._waiting_params_t is None:
+            self._begin()
+        self.active = bool(self.queue) or self.current is not None
+        self.phase = "パラメータ取得中" if self._waiting_params_t is not None else self.phase
+
+    def _begin(self) -> None:
+        assert self.ctx is not None and self.robot_id is not None
         # 制御周期 (100 Hz) と同じ周期でテレメトリを取る。50 Hz だと 1 サンプル区間に duty 更新が 2 回入り、
         # 入力と応答の対応がずれて時定数 τ を過小評価する (docs/system_identification.md §5)
         self._saved_telemetry_hz = self.ctx.fw_params.get("telemetry_hz", 50)
-        self.core.send_direct(robot_id, m.SetParam(key="telemetry_hz", value=100))
+        self.core.send_direct(self.robot_id, m.SetParam(key="telemetry_hz", value=100))
+        self._waiting_params_t = None
         self._next_experiment()
-        self.active = self.current is not None
 
     def abort(self, reason: str = "中断しました") -> None:
         if self.active:
@@ -133,6 +147,20 @@ class SysIdRunner:
 
     # ------------------------------------------------------------ Controller プロトコル
     def step(self, world: World, dt: float) -> dict[int, RobotCommand]:
+        if self.active and self._waiting_params_t is not None and self.ctx is not None:
+            self._waiting_params_t += dt
+            proxy = self.core.fleet.get(self.robot_id)
+            if proxy is not None and "telemetry_hz" in proxy.params:
+                self.ctx.fw_params = dict(proxy.params)
+                self._begin()
+            elif self._waiting_params_t > 1.0:
+                self.log.append("⚠ パラメータを読めませんでした。テレメトリ周期は終了後に 50 Hz に戻します")
+                self._begin()
+            else:
+                return {self.robot_id: RobotCommand()}
+            if self.current is None:
+                self.active = False
+                return {}
         if not self.active or self.current is None or self.ctx is None or self.robot_id is None:
             return {}
         rs = world.robots.get(self.robot_id)
@@ -143,6 +171,8 @@ class SysIdRunner:
             self.abort(f"ロボットが {rs.state} になりました")
             return {}
         segs = EXPERIMENTS[self.current].segments(self.ctx)
+        if self._waiting_params_t is not None:
+            return {self.robot_id: RobotCommand()}
         self._t += dt
         self._seg_t += dt
         while self._seg_idx < len(segs) and self._seg_t >= segs[self._seg_idx].duration:
@@ -185,8 +215,33 @@ class SysIdRunner:
             self.log.append("すべての試験が終了しました。結果を確認して「保存」「ロボットへ書き込み」を押してください。")
 
     def _restore_telemetry_rate(self) -> None:
+        """テレメトリ周期を元に戻す. 届いたことを params 応答で確認し、届くまで idle_step で再送する (B15)."""
         if self.robot_id is not None:
-            self.core.send_direct(self.robot_id, m.SetParam(key="telemetry_hz", value=self._saved_telemetry_hz))
+            self._pending_restore = float(self._saved_telemetry_hz)
+            self._restore_tries = 0
+            self._restore_t = -1e9
+            self._send_restore(0.0)
+
+    def _send_restore(self, now: float) -> None:
+        self._restore_t = now
+        self._restore_tries += 1
+        self.core.send_direct(self.robot_id, m.SetParam(key="telemetry_hz", value=self._pending_restore))
+
+    def idle_step(self, world: World) -> None:
+        """非アクティブ中も ControlCore から毎周期呼ばれる: テレメトリ周期の復帰を確認する."""
+        if self._pending_restore is None or self.robot_id is None:
+            return
+        proxy = self.core.fleet.get(self.robot_id)
+        if proxy is not None and proxy.params.get("telemetry_hz") == self._pending_restore:
+            self._pending_restore = None
+            return
+        if self._restore_tries >= 20:
+            self.log.append("⚠ テレメトリ周期を戻せませんでした（ロボットとの通信を確認してください）")
+            self._pending_restore = None
+        elif world.t - self._restore_t > 0.5:
+            rs = world.robots.get(self.robot_id)
+            if rs is not None and rs.connected:
+                self._send_restore(world.t)
 
     def _on_robot_msg(self, direction: str, rid: int, msg: m.Message, now: float, t_ms: int | None) -> None:
         if (direction != "rx" or not self.active or rid != self.robot_id or self.recording is None

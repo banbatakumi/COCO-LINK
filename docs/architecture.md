@@ -121,6 +121,9 @@ VisionEmulator       : 真値にノイズ・遅延を加えて world_state を�
 
 GUI 上でロボットをドラッグすると、その間は運動学が上書きされる（＝人が持ち上げて動かす外乱）。
 
+**通信劣化の注入**（`sim/netem.py`）: シナリオの `network: {latency_ms, jitter_ms, loss, duplicate}` か
+`coco-sim --net-latency/--net-jitter/--net-loss` で、仮想ロボットの送受信とビジョン送信に遅延・揺らぎ（順序の入れ替わり）・ロス・重複を入れられる。
+
 ## 5. ビジョンの内部
 
 ```
