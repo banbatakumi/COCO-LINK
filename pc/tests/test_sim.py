@@ -146,8 +146,11 @@ def test_runner_realtime():
     from coco_link.sim.runner import SimRunner
     e = make_engine()
     e.add_robot(1, Pose2D(1.0, 1.0, 0.0))
+    t0 = time.perf_counter()
     runner = SimRunner(e, network=False).start()
     time.sleep(0.5)
     runner.stop()
-    assert e.t == pytest.approx(0.5, abs=0.15)
+    wall = time.perf_counter() - t0
+    # 実時間で進むこと: 実際に経過した時間（sleep は CI で延びることがある）より進まず、大きく遅れもしない
+    assert wall - 0.15 <= e.t <= wall + 0.01, (e.t, wall)
     assert math.isfinite(e.robots[1].pose.x)
