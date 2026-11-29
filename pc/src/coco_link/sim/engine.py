@@ -70,6 +70,7 @@ class SimEngine:
     def remove_robot(self, robot_id: int) -> None:
         with self.lock:
             self.robots.pop(robot_id, None)
+            self._sensor_cache.pop(robot_id, None)
 
     def add_body(self, kind: str, x: float, y: float, r: float | None = None) -> CircleBody:
         with self.lock:
@@ -86,6 +87,7 @@ class SimEngine:
     def clear(self) -> None:
         with self.lock:
             self.robots.clear()
+            self._sensor_cache.clear()
             self.bodies.clear()
 
     def pick(self, x: float, y: float) -> SimRobot | CircleBody | None:

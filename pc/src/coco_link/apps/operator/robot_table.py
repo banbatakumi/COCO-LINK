@@ -21,6 +21,9 @@ STATE_COLOR = {m.STATE_RUNNING: QColor(0, 110, 210), m.STATE_IDLE: QColor(0, 140
                m.STATE_FAULT: QColor(150, 0, 220)}
 
 
+RSSI_WARN_DBM = -70
+
+
 def _fmt(v, f="{:.2f}"):
     return "-" if v is None else f.format(v)
 
@@ -98,3 +101,6 @@ class RobotTable(QTableWidget):
                     item.setForeground(QColor(0, 150, 0) if connected else QColor(200, 0, 0))
                 if col == 3 and t is not None:
                     item.setForeground(QColor(220, 0, 0) if t.batt_v < 4.4 else QColor(0, 0, 0))
+                if col == 12 and t is not None:      # 電波が弱いと遅延・ロスが増える
+                    item.setForeground(QColor(220, 0, 0) if t.rssi < RSSI_WARN_DBM else QColor(0, 0, 0))
+                    item.setToolTip("電波が弱い（-70 dBm 未満）: AP に近づける・チャネルを変える" if t.rssi < RSSI_WARN_DBM else "")

@@ -2,6 +2,64 @@
 
 対象: `main`（f210ffd）時点のリポジトリ全体（`pc/` 約 6,500 行、`docs/`、`firmware/` は未着手のため仕様書 `docs/firmware_spec.md` を対象）
 
+## 対応状況（2026-11-29 更新）
+
+レビューで挙げた全項目に対応した。テストは 127 件 → **195 件**（`ruff check` / `pytest` 通過、GUI スモークテスト含む）。
+「△」は PC 側でできる部分まで実施し、残りがファームウェア（未着手）や実機での確認に依存するもの。
+
+| 項目 | 状態 | 対応内容（主なファイル） |
+|---|---|---|
+| B1 cmd_wheel 後の急発進 | ✅ | 指令切替・ウォッチドッグで目標と PI を現在の角速度で初期化（`firmware_model.py`, spec §5.3） |
+| B2 不正パケットで受信停止 | ✅ | decode で型・NaN・null を検査し `ProtocolError` に統一、受信ループは例外で止まらない（`codec.py`, `udp.py`） |
+| B3 FAULT 素通り | ✅ | 故障を毎周期判定、clear_estop の戻り先を FAULT/LOW_BATT/IDLE に、エンコーダ固着 `enc_stall_*` を検出（spec §4, §5.1） |
+| B4 押しっぱなし・Esc | ✅ | フォーカス喪失・非アクティブでキー解除、Esc はアプリ全体のショートカット（`main_window.py`） |
+| B5 NaN 伝播 | ✅ | 非有限値の指令を破棄、clamp で NaN を 0 に（`firmware_model.py`, spec §7） |
+| B6 world_state サイズ超過 | ✅ | `fit_world_state` で丸め → 小さい物体 → 低 conf ロボットの順に削る（`codec.py`） |
+| B7 viz の共有 | ✅ | スナップショットにコピーを渡す（`control_core.py`） |
+| B8 E-STOP 時の同定 | ✅ | `abort()` を呼び、テレメトリ周期を確認つきで戻す（`sysid/runner.py`） |
+| B9 モード例外 | ✅ | そのモードだけ停止、手動操作・E-STOP は継続、GUI に表示 |
+| B10 密な隊形 | ✅ | `RobotCommand.us_stop_dist/us_slow_dist`、間隔に合わせて超音波・回避を縮める。8 台の格子（間隔 0.2 m）が 20 s 以内に完成（以前は未完成）。円形で間隔が直径の 2 倍未満だと内側に入ったロボットが出られない幾何的な詰まりは残る（control.md §5 に明記） |
+| B11 ループの近道 | ✅ | 先頭から最初の一続きだけ捨てる（`path_follow.py`） |
+| B12 スレッド安全性 | ✅ | Sender の seq・カウンタをロック、`WorldModel.snapshot` をロック |
+| B13 隊形のはみ出し | ✅ | 外接矩形（回転中は外接円）でフィールド内に中心をずらす |
+| B14 チャタリング | ✅ | 到着 3 cm / 解除 5 cm のヒステリシス |
+| B15 同定データ | ✅ | ロボット時刻で整列・重複除去、params 応答を待って開始、周期の復帰を確認・再送 |
+| B16 複数オペレータ・なりすまし | ✅ | 制御権 `claim`（estop は誰からでも）＋任意の HMAC 認証 `auth` と seq による再送対策（protocol §2.2, §3.1） |
+| B17 細かい点 | ✅ | `kanayama_tracking` は物資運搬で使用、`forget_disconnected` を 60 s で実行、`_sensor_cache` のリーク修正、ビジョン遅延の警告、src と robot_id の不一致を破棄 |
+| O1 MCAP | ✅ | 専用スレッドで書き込み、スキーマをキャッシュ |
+| O2 シム送信 | ✅ | 真値・hello は送信時だけ生成 |
+| O3 キャリブレーション | ✅ | 四隅の画像座標を指数移動平均、20 px 超は即追従 |
+| O4 色検出 | ✅ | 1/2 縮小画像で検出（精度差 1 cm 未満をテストで確認） |
+| O5 オドメトリ外挿 | ✅ | 車輪累積角の差分で積分（`kinematics.integrate_wheel_odometry`） |
+| O6 人位置の平滑化 | ✅ | α-β フィルタ（`control/filters.py`） |
+| O7 ロック外送信 | ✅ | 指令の計算はロック内、送信はロック外 |
+| O8 デコーダ | ✅ | 型ごとのフィールド表をキャッシュ |
+| L1 カメラのバッファ | △ | `LatestFrameGrabber`、MJPG/60fps/BUFFERSIZE=1/露出固定（`sources.py`）。実カメラでの効果は未確認 |
+| L2 ビジョン同期 | ✅ | world_state 受信で tick（`sync_to_vision`） |
+| L3 先読み | ✅ | RTT/2 + 5 ms だけ先を予測 |
+| L4 時刻同期 | ✅ | ping/pong の最小 RTT サンプルで時計のずれを推定 |
+| L5 E-STOP | ✅ | 3 連送 + 100 ms 再送、未確認ロボットを表示 |
+| L6 ジッタの見える化 | ✅ | 周期の平均/p99/最大と処理時間を GUI・MCAP に |
+| L7 Wi-Fi 運用 | △ | hello の unicast 化（参照実装・シム）、RSSI 警告表示、spec に省電力オフ・チャネル固定・ダブルバッファを追記。実機の設定はファーム実装時 |
+| L8 通信劣化の注入 | ✅ | `sim/netem.py`、`coco-sim --net-latency/--net-jitter/--net-loss` |
+| F1 協調物資運搬 | ✅ | `modes/cargo_transport.py`（シミュレータで目的地まで運べることをテスト） |
+| F2 経路計画 | ✅ | `control/path_planning.py`（A*）, `modes/goto.py` |
+| F3 振付 | ✅ | `modes/choreography.py`, `pc/choreo/demo.yaml`（bpm 対応） |
+| F4 通信品質 | ✅ | 操作GUI「通信品質」タブ（`link_panel.py`） |
+| F5 遅延計測 | ✅ | `vision/latency.py`, `tools/measure_latency.py`（実機での計測はこれから） |
+| F6 ログ再生 | ✅ | `datalog/replay.py`, `tools/replay_mcap.py` |
+| F7 テストベクタ | △ | Python 側（生成・照合・`firmware/test_vectors/`、spec §12）は完了。C++ 側のテストランナーはファーム実装時に作る |
+| F8 バッテリー管理 | ✅ | `fleet/battery_manager.py`（退避・隊形の組み直し・復帰） |
+| F9 人の近くの速度制限 | ✅ | `control/safety.py::person_speed_limit`（全モード、ツールバーで切替） |
+| F10 Web リモコン | ✅ | `remote/web.py`、`coco-operator --web 8080`（トークン付き） |
+| F11 ID 割当・OTA | △ | ID 重複の検出と MAC 指定の書き込みは完了。OTA は spec §8.1 に仕様化（ファーム実装時に作る） |
+| F12 セッションと認証 | ✅ | B16 と同じ |
+
+レビューの過程で見つかった追加の不具合も直した: 同定の推定中にロックを二重に取ってデッドロックする（`experiments.py`）、
+認証タグを `mac` という名前にすると `hello` の `mac`（MAC アドレス）と衝突する（`auth` に変更）。
+
+---
+
 ## 0. 総評
 
 - 設計の方向性はとても良いです。「実機とシミュレータが同じ UDP プロトコルを話す」「ファームの Python 参照実装（`firmware_model.py`）を正とする」「Qt 非依存レイヤを pytest で検証する」という3本柱があり、レイヤの依存方向もきれいに守られています。`ruff check` は通り、`pytest` は GUI スモークテスト（この環境に `libEGL` が無いので除外）以外の **124 件がすべて通りました**。

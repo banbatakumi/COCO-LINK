@@ -93,6 +93,13 @@ def _hints(cls) -> dict[str, Any]:
     return typing.get_type_hints(cls)
 
 
+@cache
+def _field_types(cls) -> tuple[tuple[str, Any], ...]:
+    """dataclass の (フィールド名, 型) の列（受信のたびにリフレクションしないようキャッシュ, PROJECT_REVIEW O8）."""
+    hints = _hints(cls)
+    return tuple((f.name, hints[f.name]) for f in dataclasses.fields(cls))
+
+
 def _strip_optional(tp):
     origin = typing.get_origin(tp)
     if origin in (typing.Union, types.UnionType):
@@ -115,11 +122,10 @@ def _from_jsonable(tp, value):
     if dataclasses.is_dataclass(tp):
         if not isinstance(value, dict):
             raise ProtocolError(f"expected object for {tp.__name__}")
-        hints = _hints(tp)
         kwargs = {}
-        for f in dataclasses.fields(tp):
-            if f.name in value:
-                kwargs[f.name] = _from_jsonable(hints[f.name], value[f.name])
+        for name, ftp in _field_types(tp):
+            if name in value:
+                kwargs[name] = _from_jsonable(ftp, value[name])
         return tp(**kwargs)
     origin = typing.get_origin(tp)
     if origin is list:
