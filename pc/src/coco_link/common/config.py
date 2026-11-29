@@ -57,6 +57,7 @@ class NetworkConfig:
     robot_port: int = 50100             # 実機の受信ポート。仮想ロボットは robot_port + id
     bind_host: str = "0.0.0.0"
     control_hz: float = 20.0
+    sync_to_vision: bool = True         # world_state 受信の直後に制御周期を回す（遅延短縮）
     disconnect_timeout_s: float = 2.0
 
     @classmethod

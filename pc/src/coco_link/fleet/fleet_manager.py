@@ -12,7 +12,7 @@ from ..common.config import NetworkConfig
 from ..net import Address, UdpEndpoint
 from ..protocol import Envelope
 from ..protocol import messages as m
-from .robot_proxy import RobotProxy
+from .robot_proxy import OdomSample, RobotProxy
 
 log = logging.getLogger(__name__)
 
@@ -58,13 +58,21 @@ class FleetManager:
                 self.robots[rid] = proxy
                 log.info("robot %d discovered at %s:%d", rid, *addr)
             proxy.addr = addr       # IP が変わっても追従
+            proxy.link.on_seq(env.seq)
             proxy.last_rx = now
             if isinstance(msg, m.Hello):
                 proxy.hello = msg
             elif isinstance(msg, m.Telemetry):
+                if proxy._telem_times:
+                    proxy.link.intervals.append(now - proxy._telem_times[-1])
+                proxy.link.rssi.append((now, msg.rssi))
                 proxy.telemetry = msg
                 proxy.last_telemetry_t = now
                 proxy._telem_times.append(now)
+                e = msg.enc
+                t_local = proxy.robot_to_local(env.t_ms / 1000.0, now)
+                if not proxy.odom or t_local > proxy.odom[-1].t:     # 順序が逆転したものは積分に使わない
+                    proxy.odom.append(OdomSample(t_local, e.left_rad, e.right_rad, e.wl, e.wr))
             elif isinstance(msg, m.Params):
                 proxy.params = dict(msg.values)
             elif isinstance(msg, m.SimTruth):
@@ -73,6 +81,12 @@ class FleetManager:
                 sent = self._pings.get(rid)
                 if sent and sent[0] == msg.nonce:
                     proxy.rtt_ms = (now - sent[1]) * 1000.0
+                    proxy.link.rtts.append(proxy.rtt_ms)
+                    # pong の t_ms はロボットが返信を作った時刻 → 時計のずれを推定 (PROJECT_REVIEW L4)
+                    first_sync = proxy.clock_offset is None
+                    proxy.add_clock_sample(sent[1], now, env.t_ms / 1000.0)
+                    if first_sync:
+                        proxy.odom.clear()      # 時刻の基準が変わるので、受信時刻で記録した分は捨てる
         for fn in list(self.listeners):
             fn("rx", rid, msg, now, env.t_ms)
 

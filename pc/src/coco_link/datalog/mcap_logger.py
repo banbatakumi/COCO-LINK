@@ -150,13 +150,16 @@ class McapLogger:
             tgt = snap.viz.targets.get(rid)
             robots.append({
                 "id": rid, "connected": r.connected, "state": r.state, "pose_source": r.pose_source,
+                "pose_age": r.pose_age if r.pose_age != float("inf") else None, "predict_s": r.predict_s,
                 "x": r.pose.x if r.pose else None, "y": r.pose.y if r.pose else None,
                 "th": r.pose.th if r.pose else None, "vx": r.vx, "wz": r.wz,
                 "cmd_vx": c.vx if c else None, "cmd_wz": c.wz if c else None,
                 "target_x": tgt.x if tgt else None, "target_y": tgt.y if tgt else None,
                 "target_err": (r.pose.distance_to(tgt) if (tgt and r.pose) else None)})
+        tm = snap.timing
         data = {"mode": snap.mode_name, "status": snap.mode_status, "estopped": snap.estopped,
-                "loop_hz": snap.loop_hz, "robots": robots}
+                "estop_pending": snap.estop_pending, "loop_hz": snap.loop_hz,
+                "period_p99_ms": tm.period_p99_ms, "tick_max_ms": tm.tick_max_ms, "robots": robots}
         self.write("/core/state", "coco_link.core_state", {"type": "object"}, data)
 
     def _on_event(self, kind: str, data: dict[str, Any]) -> None:
