@@ -175,7 +175,7 @@ def test_loop_syncs_to_vision_and_reports_timing():
         deadline = time.monotonic() + 0.5
         while len(ticks) == n0 and time.monotonic() < deadline:
             time.sleep(0.001)
-        assert len(ticks) > n0 and ticks[n0] - t_sent < 0.05     # 5 Hz の周期を待たずにすぐ回る
+        assert len(ticks) > n0 and ticks[n0] - t_sent < 0.1      # 5 Hz（200 ms）の周期を待たずにすぐ回る
         assert core.snapshot.timing.period_max_ms > 0
     finally:
         core.close()

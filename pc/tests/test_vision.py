@@ -90,36 +90,49 @@ def test_publisher_reaches_operator(field_cfg):
 
 # ---------------------------------------------------------------- PROJECT_REVIEW L1 / O3 / O4 / F5
 def test_latest_frame_grabber_drops_stale_frames():
+    """処理が遅れている間に溜まったフレームは捨て、最新の 1 枚を返す（sleep に頼らない決定的なテスト）."""
     import threading
     import time
 
     from coco_link.vision.sources import LatestFrameGrabber
 
     class FakeCap:
+        """テストが release() した数だけフレームを出すカメラ."""
+
         def __init__(self):
             self.n = 0
-            self.lock = threading.Lock()
+            self.sem = threading.Semaphore(0)
 
         def grab(self):
-            time.sleep(0.002)
-            with self.lock:
-                self.n += 1
+            if not self.sem.acquire(timeout=0.05):
+                return False
+            self.n += 1
             return True
 
         def retrieve(self):
-            with self.lock:
-                return True, np.full((2, 2), self.n, np.uint8)
+            return True, np.full((2, 2), self.n, np.uint8)
 
         def release(self):
             pass
 
-    g = LatestFrameGrabber(FakeCap())
+    def wait_for(cond):
+        deadline = time.monotonic() + 3.0
+        while not cond() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        return cond()
+
+    cap = FakeCap()
+    g = LatestFrameGrabber(cap)
     try:
+        cap.sem.release()
         ok, f1, _ = g.read()
-        time.sleep(0.05)                       # 処理が遅い間にフレームが進む
+        assert ok and int(f1[0, 0]) == 1
+        for _ in range(10):                    # 処理が遅い間に 10 枚進む
+            cap.sem.release()
+        assert wait_for(lambda: cap.n == 11 and g._seq == 11)
         ok, f2, _ = g.read()
-        assert ok and int(f2[0, 0]) - int(f1[0, 0]) > 5     # 溜まった古いものではなく最新
-        assert g.dropped > 0
+        assert ok and int(f2[0, 0]) == 11      # 溜まった古いものではなく最新
+        assert g.dropped == 9
     finally:
         g.release()
 
