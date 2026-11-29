@@ -37,3 +37,27 @@ def test_mcap_to_csv(tmp_path):
     text = (tmp_path / "csv" / "robot_2_telemetry.csv").read_text(encoding="utf-8-sig")
     assert "imu.gz" in text.splitlines()[0]
     assert len(text.strip().splitlines()) == 4
+
+
+def test_replay_runs_mode_on_recorded_inputs(tmp_path):
+    """記録したビジョンとテレメトリを流してモードを再実行できる (F6)."""
+    from coco_link.datalog.replay import replay
+    from coco_link.protocol.codec import _to_jsonable
+    log = McapLogger()
+    path = log.start(tmp_path / "r.mcap")
+    t0 = 1_800_000_000.0
+    for k in range(40):           # 2 s, 20 Hz
+        t = t0 + k * 0.05
+        for rid in (1, 2):
+            tel = _to_jsonable(m.Telemetry(robot_id=rid, state="IDLE", batt_v=5.0))
+            log.write(f"/robot/{rid}/telemetry", "coco_link.telemetry", {}, {**tel, "robot_t_ms": k * 50}, t=t)
+        ws = m.WorldState(field=m.FieldSize(3, 2), robots=[m.DetectedRobot(1, 0.5, 1.0, 0.0),
+                                                           m.DetectedRobot(2, 1.0, 1.0, 0.0)])
+        log.write("/vision/world_state", "coco_link.world_state", {}, _to_jsonable(ws), t=t + 0.01)
+        log.write("/robot/1/cmd/cmd_vel", "coco_link.cmd_vel", {}, {"vx": 0.1, "wz": 0.0}, t=t + 0.02)
+    log.stop()
+    res = replay(path, mode="フォーメーション")
+    assert res.ticks >= 30
+    assert any(1 in cmds and 2 in cmds for _, cmds in res.commands)    # 2 台に指令を出した
+    assert len(res.recorded) == 40
+    assert "台到着" in res.statuses[-1][1], res.statuses[-1]

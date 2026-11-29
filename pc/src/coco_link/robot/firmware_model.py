@@ -23,6 +23,15 @@ VEL_LPF_ALPHA = 0.3         # 角速度推定の一次ローパス (spec §5.1)
 STOP_W_EPS = 0.05           # これ未満の目標角速度は停止扱い [rad/s] (spec §5.3)
 LOW_BATT_HOLD_S = 2.0       # spec §4
 LOW_BATT_HYST_V = 0.2
+# エンコーダ固着の検出 (spec §5.1): duty を出しているのに車輪が回らない状態が続いたら故障とみなす
+STALL_DUTY = 0.5            # |duty| がこれ以上
+STALL_W = 0.5               # かつ |ω| がこれ未満 [rad/s]
+STALL_HOLD_S = 1.0          # が続いたら enc_stall_l / enc_stall_r
+OWNER_TIMEOUT_S = 3.0       # 制御権を持つ operator から何も届かなければ制御権を手放す (spec §7.1)
+# 制御権を持つ operator 以外からは受け付けないメッセージ（estop / ping / get_params / claim は誰からでも受ける）
+OWNER_ONLY = (m.CmdVel, m.CmdWheel, m.Stop, m.SetParam, m.SetLed, m.Buzzer, m.ClearEStop)
+# 走行に必須なデバイスの故障（接頭辞）。これがあると FAULT になる (spec §4)
+REQUIRED_FAULT_PREFIXES = ("enc", "motor")
 
 # 既定パラメータ (docs/protocol.md §7)
 DEFAULT_PARAMS: dict[str, float] = {
@@ -81,7 +90,15 @@ MELODIES: dict[str, list[tuple[float, int]]] = {  # (周波数 Hz, ms)。0 Hz �
 
 
 def clamp(x: float, lo: float, hi: float) -> float:
+    """lo..hi に制限する. NaN は 0 とみなす（NaN は比較がすべて偽になり素通りするため, spec §7）."""
+    if x != x:
+        x = 0.0
     return lo if x < lo else hi if x > hi else x
+
+
+def _all_finite(msg: m.Message) -> bool:
+    """メッセージの数値フィールドがすべて有限か (spec §7: 非有限値を含む指令は捨てる)."""
+    return all(math.isfinite(v) for v in vars(msg).values() if isinstance(v, float))
 
 
 @dataclass
@@ -122,9 +139,10 @@ class WheelController:
         self.integral = 0.0
         self.ref_filt = 0.0
 
-    def reset(self) -> None:
+    def reset(self, ref: float = 0.0) -> None:
+        """内部状態を初期化する. ref は目標値フィルタの初期値（指令切替時は現在の角速度を入れる）."""
         self.integral = 0.0
-        self.ref_filt = 0.0
+        self.ref_filt = ref
 
     def update(self, w_ref: float, w: float, dt: float, p: dict[str, float], batt_v: float,
                dw_ref: float = 0.0) -> float:
@@ -161,6 +179,12 @@ class FirmwareModel:
         self.fw = fw
         self.state = m.STATE_BOOT
         self.faults: list[str] = []
+        self._latched_faults: list[str] = []  # 走行中に検出した故障（clear_estop で解除）
+        self.owner_session = 0                # 制御権 (spec §7.1)
+        self.owner_addr: object = None
+        self._owner_rx_t = 0.0
+        self.pending_robot_id: int | None = None   # set_param robot_id は再起動後に反映
+        self._stall_t = [0.0, 0.0]            # 固着状態が続いている時間 [s]
         self.rx_count = 0
         self.t = 0.0                          # 起動からの時刻 [s]
         # 指令
@@ -204,13 +228,32 @@ class FirmwareModel:
             robot_id=self.robot_id, state=self.state, faults=list(self.faults), batt_v=round(self.batt_v, 3),
             us_front_m=s.us_front_m, us_rear_m=s.us_rear_m, imu=s.imu,
             enc=m.Encoders(self._theta[0], self._theta[1], self._omega[0], self._omega[1]),
-            applied=m.WheelDuty(*self.applied), rssi=s.rssi, loop_dt_us=self.loop_dt_us, rx_count=self.rx_count)
+            applied=m.WheelDuty(*self.applied), rssi=s.rssi, loop_dt_us=self.loop_dt_us, rx_count=self.rx_count,
+            owner=self.owner_session)
 
     def params_msg(self) -> m.Params:
         return m.Params(values=dict(self.params))
 
-    def handle_message(self, msg: m.Message) -> list[m.Message]:
-        """受信メッセージを処理し、返信メッセージのリストを返す (spec §4, §7)."""
+    def handle_message(self, msg: m.Message, sender: object = None) -> list[m.Message]:
+        """受信メッセージを処理し、返信メッセージのリストを返す (spec §4, §7).
+
+        sender は送信元（IP, ポート）。None なら制御権の確認をしない（テスト・単体利用）。
+        """
+        if not _all_finite(msg):        # NaN / Inf を含む指令は捨てる (spec §7)
+            return []
+        if self.owner_session and self.t - self._owner_rx_t > OWNER_TIMEOUT_S:
+            self.owner_session, self.owner_addr = 0, None       # operator が居なくなった → 制御権を手放す
+        if sender is not None and sender == self.owner_addr:
+            self._owner_rx_t = self.t
+        if isinstance(msg, m.Claim):
+            if msg.session and (not self.owner_session or msg.session == self.owner_session or msg.force):
+                self.owner_session, self.owner_addr, self._owner_rx_t = msg.session, sender, self.t
+            self.rx_count += 1
+            # 応答として telemetry を 1 回返す（owner で結果が分かる。制御権を奪われた operator もこれで気づける）
+            return [self.telemetry()]
+        if (self.owner_session and sender is not None and sender != self.owner_addr
+                and isinstance(msg, OWNER_ONLY)):
+            return [self.params_msg()] if isinstance(msg, m.SetParam) else []    # 制御権がないので無視
         self.rx_count += 1
         replies: list[m.Message] = []
         st = self.state
@@ -221,9 +264,13 @@ class FirmwareModel:
         elif isinstance(msg, m.EStop):
             self._enter_estop()
         elif isinstance(msg, m.ClearEStop):
-            if st == m.STATE_ESTOP:
-                self.state = m.STATE_IDLE
+            if st in (m.STATE_ESTOP, m.STATE_FAULT):
+                # 走行中に検出した故障は clear_estop で解除する（原因が残っていれば次の周期で再検出される）
+                self._latched_faults = []
+                self._stall_t = [0.0, 0.0]
+                self.faults = list(self.last_sensors.faults)
                 self._stop_motion()
+                self.state = self._resting_state()
         elif isinstance(msg, m.SetParam):
             if st in (m.STATE_IDLE, m.STATE_FAULT, m.STATE_RUNNING):
                 self.set_param(msg.key, msg.value)
@@ -242,15 +289,15 @@ class FirmwareModel:
         elif isinstance(msg, m.CmdVel | m.CmdWheel | m.Stop):
             if st in (m.STATE_IDLE, m.STATE_RUNNING):
                 if isinstance(msg, m.Stop):
-                    self._mode = "vel"
+                    self._switch_mode("vel")
                     self._cmd_vx = self._cmd_wz = 0.0
                     self.state = m.STATE_IDLE
                 else:
                     if isinstance(msg, m.CmdVel):
-                        self._mode = "vel"
+                        self._switch_mode("vel")
                         self._cmd_vx, self._cmd_wz = msg.vx, msg.wz
                     else:
-                        self._mode = "wheel"
+                        self._switch_mode("wheel")
                         self._cmd_duty = (clamp(msg.left, -1, 1), clamp(msg.right, -1, 1))
                     self._last_cmd_t = self.t
                     self.state = m.STATE_RUNNING
@@ -263,7 +310,8 @@ class FirmwareModel:
         v = clamp(float(value), lo, hi)
         if key.startswith(("motor_dir", "enc_dir")):
             v = 1 if v >= 0 else -1
-        if key == "robot_id":  # 再起動で反映 (spec §7)。参照実装ではそのまま保持のみ
+        if key == "robot_id":  # NVS に保存し、再起動で反映 (spec §7)
+            self.pending_robot_id = int(v)
             return True
         self.params[key] = v
         return True
@@ -274,7 +322,7 @@ class FirmwareModel:
         self.t += dt
         self.loop_dt_us = int(dt * 1e6)
         self.last_sensors = sensors
-        self.faults = list(sensors.faults)
+        self.faults = list(sensors.faults) + [f for f in self._latched_faults if f not in sensors.faults]
         # ---- 電池 (spec §6.3: 移動平均 ≒ 一次ローパスで代用)
         v = sensors.batt_adc_v * p["batt_div_ratio"]
         self._batt_filter = v if self._batt_filter is None else self._batt_filter + 0.1 * (v - self._batt_filter)
@@ -298,6 +346,7 @@ class FirmwareModel:
         else:
             out = self._velocity_control(self._cmd_vx, self._cmd_wz, dt)
         self.applied = (round(out[0], 4), round(out[1], 4))
+        self._detect_stall(dt)
         return out[0] * p["motor_dir_l"], out[1] * p["motor_dir_r"]
 
     # ------------------------------------------------------------ LED / ブザー
@@ -339,6 +388,41 @@ class FirmwareModel:
         return int(rgb[0] * k), int(rgb[1] * k), int(rgb[2] * k)
 
     # ------------------------------------------------------------ 内部
+    def _switch_mode(self, mode: str) -> None:
+        """指令の種類が変わるときに、車輪目標と PI を「いまの実速度」で初期化する (spec §5.3).
+
+        cmd_wheel の間は目標・PI が更新されないので、初期化しないと古い目標から急に動き出す。
+        """
+        if mode == self._mode:
+            return
+        self._mode = mode
+        self._w_target = list(self._omega)
+        for c, w in zip(self._ctrl, self._omega, strict=True):
+            c.reset(w)
+
+    def _has_required_fault(self) -> bool:
+        return any(f.startswith(REQUIRED_FAULT_PREFIXES) for f in self.faults)
+
+    def _resting_state(self) -> str:
+        """ESTOP / FAULT から戻るときの行き先 (spec §4)."""
+        if self._has_required_fault():
+            return m.STATE_FAULT
+        if self.batt_v < self.params["batt_low_v"]:
+            return m.STATE_LOW_BATT
+        return m.STATE_IDLE
+
+    def _detect_stall(self, dt: float) -> None:
+        """duty を出しているのに車輪が回らない（エンコーダ故障・機械的な拘束）を検出する (spec §5.1)."""
+        for i, side in enumerate(("l", "r")):
+            if abs(self.applied[i]) >= STALL_DUTY and abs(self._omega[i]) < STALL_W:
+                self._stall_t[i] += dt
+            else:
+                self._stall_t[i] = 0.0
+            name = f"enc_stall_{side}"
+            if self._stall_t[i] >= STALL_HOLD_S and name not in self._latched_faults:
+                self._latched_faults.append(name)
+                self.faults.append(name)
+
     def _enter_estop(self) -> None:
         self.state = m.STATE_ESTOP
         self._stop_motion()
@@ -354,12 +438,17 @@ class FirmwareModel:
     def _update_state(self) -> None:
         p = self.params
         if self.state == m.STATE_BOOT:
-            self.state = m.STATE_FAULT if any(f.startswith(("enc", "motor")) for f in self.faults) else m.STATE_IDLE
+            self.state = m.STATE_FAULT if self._has_required_fault() else m.STATE_IDLE
+            return
+        # 走行中の故障 (spec §4): 必須デバイスが壊れたら即 FAULT（ESTOP 中は ESTOP を保つ）
+        if self.state in (m.STATE_IDLE, m.STATE_RUNNING, m.STATE_LOW_BATT) and self._has_required_fault():
+            self.state = m.STATE_FAULT
+            self._stop_motion()
             return
         # ウォッチドッグ (spec §4)
         if self.state == m.STATE_RUNNING and (self.t - self._last_cmd_t) * 1000.0 > p["watchdog_ms"]:
             self.state = m.STATE_IDLE
-            self._mode = "vel"
+            self._switch_mode("vel")
             self._cmd_vx = self._cmd_wz = 0.0
         # 低電圧 (spec §4)
         if self.state in (m.STATE_IDLE, m.STATE_RUNNING):

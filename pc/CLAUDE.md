@@ -41,18 +41,26 @@ src/coco_link/
   protocol/   messages.py（★通信契約。../docs/protocol.md と 1:1）, codec.py（JSON）
   net/        udp.py: UdpEndpoint（受信スレッド＋コールバック）
   common/     geometry.py（Pose2D, wrap_angle）, config.py（YAML→dataclass）, clock.py
-  robot/      params.py（物理パラメータ）, kinematics.py, plant.py（真の物理）, firmware_model.py（★ESP32参照実装）
-  sim/        engine.py（Qt非依存, 200Hz）, sensors.py, entities.py, virtual_robot_node.py, vision_emulator.py, runner.py
-  fleet/      fleet_manager.py（発見・送信）, world_model.py（ビジョン+テレメトリ統合）, control_core.py（制御スレッド・調停）
-  control/    pose_tracking.py, path_follow.py, formation.py, safety.py（純粋関数）
-  modes/      base.py（Mode, RobotCommand, param）, registry.py（@register_mode, discover）, idle/formation/follow_person
+  robot/      params.py（物理パラメータ）, kinematics.py, plant.py（真の物理）, firmware_model.py（★ESP32参照実装）,
+              golden.py（ファーム照合用テストベクタ → ../firmware/test_vectors/）
+  sim/        engine.py（Qt非依存, 200Hz）, sensors.py, entities.py, virtual_robot_node.py, vision_emulator.py, runner.py,
+              netem.py（通信劣化の注入）
+  fleet/      fleet_manager.py（発見・送信・制御権・ID 割当）, robot_proxy.py（時刻同期・通信統計・オドメトリ履歴）,
+              world_model.py（ビジョン+テレメトリ統合・遅延補償）, control_core.py（制御スレッド・調停・安全フィルタ）,
+              battery_manager.py（低電圧ロボットの退避）
+  control/    pose_tracking.py, path_follow.py, formation.py, safety.py, path_planning.py（A*）, filters.py（α-β）（純粋関数）
+  modes/      base.py（Mode, RobotCommand, param）, registry.py（@register_mode, discover）,
+              idle/formation/follow_person/goto（経路計画）/cargo_transport（物資運搬）/choreography（振付）
+  remote/     web.py（Web リモコン, coco-operator --web）
   sysid/      experiments.py（試験定義）, estimators.py（推定）, runner.py（ControlCore のオーバーライドとして実行）, recording.py
-  datalog/    mcap_logger.py（標準 logging と区別するため datalog という名前）
-  vision/     calibration.py, aruco_tracker.py, color_detector.py, pipeline.py, synthetic.py（合成画像）, sources.py, worker.py
+  datalog/    mcap_logger.py（標準 logging と区別するため datalog という名前, 書き込みは別スレッド）, replay.py（ログ再生）
+  vision/     calibration.py, aruco_tracker.py, color_detector.py, pipeline.py, synthetic.py（合成画像）, sources.py, worker.py,
+              latency.py（end-to-end 遅延の実測）
   apps/       GUI（operator / simulator / vision / common）。ロジックは置かない
 config/       network.yaml, field.yaml, robots/default.yaml, robots/robot_XX.yaml（同定結果, コミットする）
 scenarios/    シミュレータ初期配置
-tools/        generate_aruco_markers.py（実寸PDF）, mcap_to_csv.py
+choreo/       振付（タイムライン）YAML
+tools/        generate_aruco_markers.py（実寸PDF）, mcap_to_csv.py, replay_mcap.py, measure_latency.py, gen_firmware_vectors.py
 tests/        helpers.py（run_closed_loop: 通信抜きの高速閉ループ）, test_*.py
 ```
 
@@ -64,7 +72,8 @@ tests/        helpers.py（run_closed_loop: 通信抜きの高速閉ループ）
 2. プロトコル変更は `../docs/protocol.md`・`protocol/messages.py`・`../docs/firmware_spec.md`・`tests/test_protocol.py` をセットで（スキル `change-protocol`）。
    ファームのパラメータキーを足すときは `firmware_model.py` の `DEFAULT_PARAMS`/`PARAM_RANGES` も。
 3. **`apps/` 以外で Qt を import しない**。ロジックは Qt 非依存にして pytest でテストする。
-4. ESP32 の挙動を変えたら `robot/firmware_model.py` と `../docs/firmware_spec.md` を一致させる。
+4. ESP32 の挙動を変えたら `robot/firmware_model.py` と `../docs/firmware_spec.md` を一致させ、
+   `python tools/gen_firmware_vectors.py` でテストベクタを作り直してコミットする（`tests/test_golden.py` が検出する）。
 5. 新しいモードは `modes/` に追加するだけで GUI に出る設計を守る（スキル `add-mode`）。GUI 側にモード固有コードを書かない。
 6. 角度は `wrap_angle()` で (-π, π]。
 7. 新機能にはテストを付ける。制御系は `tests/helpers.py::run_closed_loop` で収束を、通信は UDP 結合テスト（`tests/test_fleet.py` の `system` fixture）で確認。
@@ -78,3 +87,6 @@ tests/        helpers.py（run_closed_loop: 通信抜きの高速閉ループ）
 - 同定中はテレメトリを 100 Hz（制御周期と同じ）にする。50 Hz だと τ を約 2 割過小評価する（../docs/system_identification.md §5）
 - OpenCV は `opencv-python-headless` を使う（通常版は Qt を同梱し PySide6 と衝突する）
 - UDP ポートはテストでは 0（自動割当）を使い、固定ポート 50000 系と衝突させない
+- `Recording.lock` を持ったまま `ordered_telemetry()` 等を呼ぶとデッドロックする（中で同じロックを取る）
+- 認証タグのキーは `auth`。`hello` の `mac`（MAC アドレス）と同じ名前にすると衝突する
+- モードの `viz` は制御スレッドが書き換えるので、GUI には ControlCore がコピーを渡している（直接参照しない）

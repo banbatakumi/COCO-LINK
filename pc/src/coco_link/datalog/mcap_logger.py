@@ -10,13 +10,19 @@ MCAP (https://mcap.dev) はロボット向けの標準的なログ形式で、Fo
   /core/state                 制御周期ごとの推定姿勢・指令・モード
   /core/event                 モード開始/停止・E-STOP などのイベント
 エンコーディングは JSON + JSON Schema（スキーマは dataclass の型ヒントから自動生成）。
+
+書き込みは専用スレッドで行う（呼び出し側はキューに積むだけ）。受信スレッドや制御スレッドが
+JSON 化やディスク I/O で待たされないようにするため (PROJECT_REVIEW O1)。
 """
 
 from __future__ import annotations
 
 import dataclasses
 import datetime
+import functools
 import json
+import logging
+import queue
 import threading
 import time
 import types
@@ -32,7 +38,10 @@ from ..common.config import project_root
 from ..protocol import messages as m
 from ..protocol.codec import _to_jsonable
 
+log = logging.getLogger(__name__)
+
 _JSON_TYPES = {float: "number", int: "integer", str: "string", bool: "boolean"}
+_STOP = object()
 
 
 def json_schema(tp: Any) -> dict[str, Any]:
@@ -56,6 +65,12 @@ def json_schema(tp: Any) -> dict[str, Any]:
     return {}
 
 
+@functools.cache
+def _message_schema(cls) -> dict[str, Any]:
+    """メッセージ型ごとのスキーマ（毎回作ると get_type_hints が重いのでキャッシュ）."""
+    return json_schema(cls)
+
+
 class McapLogger:
     def __init__(self, core=None):
         self.core = core
@@ -66,6 +81,8 @@ class McapLogger:
         self._file = None
         self._schemas: dict[str, int] = {}
         self._channels: dict[str, int] = {}
+        self._queue: queue.SimpleQueue | None = None
+        self._thread: threading.Thread | None = None
         if core is not None:
             core.fleet.listeners.append(self._on_robot_msg)
             core.world_model.listeners.append(self._on_world)
@@ -92,43 +109,71 @@ class McapLogger:
             self._channels.clear()
             self.count = 0
             self.path = path
+            self._queue = queue.SimpleQueue()
+            self._thread = threading.Thread(target=self._writer_loop, args=(self._queue,), name="mcap", daemon=True)
+            self._thread.start()
         return path
 
     def stop(self) -> Path | None:
         with self.lock:
             if self._writer is None:
                 return None
+            q, th = self._queue, self._thread
+            self._queue = None
+        q.put(_STOP)
+        th.join()                              # キューに残った分を書き切ってから閉じる
+        with self.lock:
             self._writer.finish()
             self._file.close()
             self._writer = None
             self._file = None
+            self._thread = None
             return self.path
+
+    def _writer_loop(self, q: queue.SimpleQueue) -> None:
+        while True:
+            item = q.get()
+            if item is _STOP:
+                return
+            try:
+                self._write_now(*item)
+            except Exception:      # 1 件の失敗で記録全体を止めない
+                log.exception("mcap write failed")
+
+    def _write_now(self, topic: str, schema_name: str, schema: dict[str, Any], data: dict[str, Any],
+                   ns: int) -> None:
+        w = self._writer
+        if w is None:
+            return
+        sid = self._schemas.get(schema_name)
+        if sid is None:
+            sid = w.register_schema(schema_name, "jsonschema", json.dumps(schema).encode())
+            self._schemas[schema_name] = sid
+        cid = self._channels.get(topic)
+        if cid is None:
+            cid = w.register_channel(topic, "json", sid)
+            self._channels[topic] = cid
+        w.add_message(cid, ns, json.dumps(data, ensure_ascii=False).encode(), ns)
+        self.count += 1
 
     # ------------------------------------------------------------ 書き込み
     def write(self, topic: str, schema_name: str, schema: dict[str, Any], data: dict[str, Any],
               t: float | None = None) -> None:
-        """任意のデータを書く. t はモノトニック時刻ではなく UNIX 時刻 [s]（省略時は現在）."""
-        with self.lock:
-            if self._writer is None:
-                return
-            sid = self._schemas.get(schema_name)
-            if sid is None:
-                sid = self._writer.register_schema(schema_name, "jsonschema", json.dumps(schema).encode())
-                self._schemas[schema_name] = sid
-            cid = self._channels.get(topic)
-            if cid is None:
-                cid = self._writer.register_channel(topic, "json", sid)
-                self._channels[topic] = cid
-            ns = int((time.time() if t is None else t) * 1e9)
-            self._writer.add_message(cid, ns, json.dumps(data, ensure_ascii=False).encode(), ns)
-            self.count += 1
+        """任意のデータを書く（キューに積むだけ）. t はモノトニック時刻ではなく UNIX 時刻 [s]（省略時は現在）.
+
+        data は呼び出し後に書き換えないこと（書き込みスレッドが後で JSON 化する）。
+        """
+        q = self._queue
+        if q is None:
+            return
+        q.put((topic, schema_name, schema, data, int((time.time() if t is None else t) * 1e9)))
 
     def write_message(self, topic: str, msg: m.Message, extra: dict[str, Any] | None = None) -> None:
         data = _to_jsonable(msg)
         if extra:
             data.update(extra)
         cls = type(msg)
-        self.write(topic, f"coco_link.{cls.TYPE}", json_schema(cls), data)
+        self.write(topic, f"coco_link.{cls.TYPE}", _message_schema(cls), data)
 
     # ------------------------------------------------------------ リスナ
     def _on_robot_msg(self, direction: str, rid: int, msg: m.Message, now: float, t_ms: int | None) -> None:
@@ -150,13 +195,16 @@ class McapLogger:
             tgt = snap.viz.targets.get(rid)
             robots.append({
                 "id": rid, "connected": r.connected, "state": r.state, "pose_source": r.pose_source,
+                "pose_age": r.pose_age if r.pose_age != float("inf") else None, "predict_s": r.predict_s,
                 "x": r.pose.x if r.pose else None, "y": r.pose.y if r.pose else None,
                 "th": r.pose.th if r.pose else None, "vx": r.vx, "wz": r.wz,
                 "cmd_vx": c.vx if c else None, "cmd_wz": c.wz if c else None,
                 "target_x": tgt.x if tgt else None, "target_y": tgt.y if tgt else None,
                 "target_err": (r.pose.distance_to(tgt) if (tgt and r.pose) else None)})
+        tm = snap.timing
         data = {"mode": snap.mode_name, "status": snap.mode_status, "estopped": snap.estopped,
-                "loop_hz": snap.loop_hz, "robots": robots}
+                "estop_pending": snap.estop_pending, "loop_hz": snap.loop_hz,
+                "period_p99_ms": tm.period_p99_ms, "tick_max_ms": tm.tick_max_ms, "robots": robots}
         self.write("/core/state", "coco_link.core_state", {"type": "object"}, data)
 
     def _on_event(self, kind: str, data: dict[str, Any]) -> None:

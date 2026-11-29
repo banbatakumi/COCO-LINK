@@ -78,7 +78,7 @@ flowchart TB
     UDP1[UdpEndpoint :50000] --> FM[FleetManager<br/>RobotProxy × N]
     UDP2[UdpEndpoint :50001] --> WM[WorldModel]
     FM --> WM
-    WM --> CC[ControlCore<br/>専用スレッド 20 Hz]
+    WM --> CC[ControlCore<br/>専用スレッド<br/>world_state 受信で起動 / 無ければ 20 Hz]
     CC -->|step| MODE[現在の Mode]
     CC -->|step| SYSID[SysIdRunner]
     CC -->|Command| ARB[指令調停<br/>E-STOP > Manual > SysID > Mode]
@@ -87,12 +87,21 @@ flowchart TB
     CC -->|snapshot| GUI[Qt GUI 30 Hz 描画]
 ```
 
-- **ControlCore** は Qt から独立したスレッドで固定周期 (既定 20 Hz) で回る。各周期で
-  1. `WorldModel.snapshot()` で最新のビジョン情報＋テレメトリを取得
-  2. 有効なコントローラ（Mode / SysIdRunner / Manual）の `step()` を呼んで各ロボットの `Command` を得る
-  3. 優先順位で調停し、`FleetManager` 経由で送信
-  4. 有効ならすべての入出力を MCAP に記録
+- **ControlCore** は Qt から独立したスレッドで回る。`sync_to_vision: true`（既定）なら **world_state を受信した直後** に
+  1 周期を実行し（ビジョンと制御の位相ずれによる平均半周期の待ちをなくす）、ビジョンが来なければ `control_hz`（既定 20 Hz）で回る。
+  上限は 60 Hz。各周期で
+  1. `WorldModel.snapshot()` で最新のビジョン情報＋テレメトリを取得（ビジョン遅延はオドメトリで補償し、
+     指令がロボットに届くまでの時間 RTT/2 + 5 ms だけ先を予測する）
+  2. 有効なコントローラ（Mode / SysIdRunner / Manual）の `step()` を呼んで各ロボットの `Command` を得る。
+     モードが例外を出したらそのモードだけ止め、手動操作や E-STOP は続ける
+  3. 優先順位で調停し、安全フィルタを通して `FleetManager` 経由で送信（送信はロックの外）
+  4. 有効ならすべての入出力を MCAP に記録。周期の実測統計（平均・p99・最大）も `CoreSnapshot.timing` に載せる
 - GUI はスナップショットを読むだけで、制御周期に影響しない（GUI が固まってもロボットは安全側に動く）。
+  スナップショットの `viz` はモードの内部状態のコピー（GUI と制御スレッドで同じ dict を触らない）。
+- **時刻同期**: 毎秒の ping/pong から「ロボット時計 − operator 時計」を推定し（往復時間が最小のサンプルを採用）、
+  テレメトリの時刻を operator の時刻に直してからオドメトリ積分に使う。
+- **E-STOP**: 押した瞬間に 3 連送し、その後 100 ms ごとに再送。テレメトリで ESTOP を報告していないロボットを
+  `CoreSnapshot.estop_pending` として GUI に表示する。
 
 ### 3.1 モード（プラグイン）
 
@@ -112,6 +121,9 @@ VisionEmulator       : 真値にノイズ・遅延を加えて world_state を�
 
 GUI 上でロボットをドラッグすると、その間は運動学が上書きされる（＝人が持ち上げて動かす外乱）。
 
+**通信劣化の注入**（`sim/netem.py`）: シナリオの `network: {latency_ms, jitter_ms, loss, duplicate}` か
+`coco-sim --net-latency/--net-jitter/--net-loss` で、仮想ロボットの送受信とビジョン送信に遅延・揺らぎ（順序の入れ替わり）・ロス・重複を入れられる。
+
 ## 5. ビジョンの内部
 
 ```
@@ -125,7 +137,7 @@ Camera/VideoFile → ArUco検出 → 床面ホモグラフィ(四隅マーカー
 | プロセス | スレッド | 周期 |
 |---|---|---|
 | operator | Qt メイン（描画） | 30 Hz |
-| | ControlCore | 20 Hz（設定可） |
+| | ControlCore | world_state 受信ごと（≒30 Hz）、無ければ 20 Hz（設定可） |
 | | UDP 受信 ×2 | イベント駆動 |
 | simulator | Qt メイン（描画） | 30–60 Hz |
 | | SimEngine | 200 Hz 物理 / 50 Hz テレメトリ / 30 Hz ビジョン |

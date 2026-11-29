@@ -19,13 +19,26 @@ class Trail:
         if not self.points or (p - self.points[-1]).norm() >= self.spacing - 1e-9:
             self.points.append(p)
 
-    def prune_before(self, pos: Vec2, radius: float) -> None:
-        """pos から radius 以内に来た点より前の点を捨てる（通過済みとみなす）."""
+    def prune_before(self, pos: Vec2, radius: float, max_scan: float = 0.5) -> None:
+        """pos から radius 以内に来た点より前の点を捨てる（通過済みとみなす）.
+
+        先頭から順に見て「最初に半径内に入った一続きの点」の最後までを捨てる。
+        軌跡が円を描いて自分の近くに戻ってきていても、その先（ループの終わり）までは捨てない
+        （以前は最後に一致した点まで捨てていたので、ループを近道していた, PROJECT_REVIEW B11）。
+        先頭から道のり max_scan [m] より先は探さない（計算量を一定にする）。
+        """
         idx = -1
+        travelled = 0.0
+        prev = None
         for i, q in enumerate(self.points):
+            if prev is not None:
+                travelled += (q - prev).norm()
+            prev = q
             if (q - pos).norm() < radius:
                 idx = i
-        for _ in range(idx + 1 if idx >= 0 else 0):
+            elif idx >= 0 or travelled > max_scan:
+                break
+        for _ in range(idx + 1):
             self.points.popleft()
 
     def length_from(self, pos: Vec2, end: Vec2 | None = None) -> float:

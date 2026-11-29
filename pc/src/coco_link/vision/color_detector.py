@@ -16,13 +16,13 @@ from ..protocol import messages as m
 from .calibration import FieldCalibration
 
 
-def color_mask(hsv: np.ndarray, c: ColorRange) -> np.ndarray:
+def color_mask(hsv: np.ndarray, c: ColorRange, kernel_size: int = 5) -> np.ndarray:
     lo_s, hi_s = (c.s_min, c.v_min), (c.s_max, c.v_max)
     if c.h_min <= c.h_max:
         mask = cv2.inRange(hsv, (c.h_min, *lo_s), (c.h_max, *hi_s))
     else:   # 赤のように H が 0 をまたぐ
         mask = cv2.inRange(hsv, (c.h_min, *lo_s), (179, *hi_s)) | cv2.inRange(hsv, (0, *lo_s), (c.h_max, *hi_s))
-    kernel = np.ones((5, 5), np.uint8)
+    kernel = np.ones((kernel_size, kernel_size), np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
@@ -33,13 +33,19 @@ def polygon_area(pts: np.ndarray) -> float:
 
 
 def detect_blobs(mask: np.ndarray, calib: FieldCalibration, min_area_m2: float,
-                 max_count: int = 10) -> list[tuple[m.DetectedObject, np.ndarray]]:
-    """戻り値: (検出物, 画像上の輪郭) のリスト（面積の大きい順）."""
+                 max_count: int = 10, scale: float = 1.0) -> list[tuple[m.DetectedObject, np.ndarray]]:
+    """戻り値: (検出物, 画像上の輪郭) のリスト（面積の大きい順）.
+
+    scale: mask が縮小画像のとき、元の画像座標に戻す倍率（例: 1/2 に縮小したなら 2.0）。
+    輪郭は元の画像座標で返す。
+    """
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     out = []
     for cnt in contours:
-        if cv2.contourArea(cnt) < 20:
+        if cv2.contourArea(cnt) * scale * scale < 20:
             continue
+        if scale != 1.0:
+            cnt = np.round(cnt.astype(np.float64) * scale + (scale - 1) / 2).astype(np.int32)
         f = calib.to_field(cnt.reshape(-1, 2).astype(np.float64))
         area = polygon_area(f)
         if area < min_area_m2:

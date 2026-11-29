@@ -145,3 +145,41 @@ def test_runner_over_udp():
     finally:
         runner.stop()
         core.close()
+
+
+def test_recording_orders_and_dedupes_telemetry():
+    """UDP の順序逆転・重複があっても、解析はロボット時刻順で行う (B15)."""
+    rec = Recording(1)
+    for t in (0.02, 0.01, 0.03, 0.03, 0.00):
+        rec.telemetry.append(TelemetrySample(t, 0.0, "hold", 0, 0, 0, 0, 0, 0, 0, 4.8))
+    assert [s.t_robot for s in rec.ordered_telemetry()] == [0.0, 0.01, 0.02, 0.03]
+    assert rec.tel_array("t_robot").tolist() == [0.0, 0.01, 0.02, 0.03]
+
+
+def test_telemetry_rate_restore_is_confirmed():
+    """同定後のテレメトリ周期の復帰は、params 応答で確認できるまで再送する (B15)."""
+    from coco_link.fleet.control_core import ControlCore
+    from coco_link.fleet.robot_proxy import RobotProxy
+    from coco_link.sysid.runner import SysIdRunner
+    t = [100.0]
+    core = ControlCore(NetworkConfig(bind_host="127.0.0.1", operator_robot_port=0, operator_vision_port=0,
+                                     sync_to_vision=False), clock=lambda: t[0])
+    sent = []
+    core.fleet.listeners.append(lambda d, rid, msg, now, tm: sent.append(msg) if isinstance(msg, m.SetParam) else None)
+    try:
+        proxy = RobotProxy(1, ("127.0.0.1", 9), last_rx=t[0], params={"telemetry_hz": 100.0})
+        proxy.telemetry = m.Telemetry(robot_id=1, state="IDLE")
+        core.fleet.robots[1] = proxy
+        runner = SysIdRunner(core)
+        runner.robot_id, runner._saved_telemetry_hz = 1, 50.0
+        runner._restore_telemetry_rate()
+        for _ in range(3):
+            t[0] += 0.6
+            proxy.last_rx = t[0]
+            core.tick()
+        assert len(sent) == 4 and all(s.value == 50.0 for s in sent)     # 届いていないので再送
+        proxy.params["telemetry_hz"] = 50.0
+        core.tick()
+        assert runner._pending_restore is None
+    finally:
+        core.close()

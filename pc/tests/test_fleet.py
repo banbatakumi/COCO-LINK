@@ -122,3 +122,45 @@ def test_mcap_logging_during_run(system, tmp_path):
     path = log.stop()
     topics = {t for t, _, _ in read_mcap(path)}
     assert {"/robot/1/telemetry", "/robot/1/cmd/cmd_vel", "/vision/world_state", "/core/state", "/core/event"} <= topics
+
+
+def test_fleet_drops_message_with_mismatched_robot_id():
+    from coco_link.protocol import Envelope
+    net = NetworkConfig(bind_host="127.0.0.1", operator_robot_port=0, operator_vision_port=0)
+    fleet = FleetManager(net)
+    try:
+        fleet._on_message(Envelope(m.Telemetry(robot_id=0), "robot:3", 0, 0), ("127.0.0.1", 1))
+        assert fleet.robots == {}
+        fleet._on_message(Envelope(m.Telemetry(robot_id=3), "robot:3", 0, 0), ("127.0.0.1", 1))
+        assert list(fleet.robots) == [3]
+    finally:
+        fleet.close()
+
+
+def test_second_operator_cannot_drive_and_id_conflicts_are_detected(system):
+    """2 台目の operator は制御権がなく走らせられない。force で奪える (F12). ID 重複を検出 (F11)."""
+    core, engine = system
+    assert wait_until(lambda: core.fleet.connected_ids() == [1, 2])
+    assert wait_until(lambda: engine.robots[1].firmware.owner_session == core.fleet.session)
+    other = FleetManager(NetworkConfig(bind_host="127.0.0.1", operator_robot_port=0, operator_vision_port=0))
+    other.start()
+    try:
+        addr = core.fleet.get(1).addr
+        other.robots[1] = __import__("coco_link.fleet.robot_proxy", fromlist=["x"]).RobotProxy(1, addr, last_rx=1e12)
+        x0 = engine.robots[1].pose.x
+        for _ in range(10):
+            other.send(1, m.CmdVel(vx=0.3))
+            time.sleep(0.05)
+        assert abs(engine.robots[1].pose.x - x0) < 0.01           # 無視された
+        assert wait_until(lambda: not core.fleet.owned_by_other(1))
+        other.force_claim(1)
+        assert wait_until(lambda: core.fleet.owned_by_other(1), 2.0)
+    finally:
+        other.close()
+    # 同じ ID を別の MAC が名乗る
+    core.fleet.hellos["02:00:00:00:00:99"] = (1, ("127.0.0.1", 1), core.fleet.clock())
+    assert wait_until(lambda: 1 in core.fleet.id_conflicts(), 2.0)
+    mac = engine.robots[2].firmware.mac
+    assert wait_until(lambda: mac in core.fleet.hellos, 2.0)
+    assert core.fleet.assign_id(mac, 9)
+    assert wait_until(lambda: engine.robots[2].firmware.pending_robot_id == 9, 2.0)

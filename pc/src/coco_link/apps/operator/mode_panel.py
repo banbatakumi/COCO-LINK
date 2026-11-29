@@ -67,7 +67,10 @@ class ModePanel(QWidget):
         self.combo.setEnabled(not running)
         self.start_btn.setEnabled(not running and not snap.estopped)
         self.stop_btn.setEnabled(running)
-        self.status.setText(f"実行中: {snap.mode_name}\n{snap.mode_status}" if running else "停止中")
+        if running:
+            self.status.setText(f"実行中: {snap.mode_name}\n{snap.mode_status}")
+        else:
+            self.status.setText("停止中" + (f"\n⚠ {snap.mode_error}" if snap.mode_error else ""))
         mode = self.core.mode
         if running and mode is not None and self.combo.currentText() != mode.name:
             self.combo.setCurrentText(mode.name)        # 他所から開始されたモードに表示を合わせる

@@ -57,7 +57,9 @@ class NetworkConfig:
     robot_port: int = 50100             # 実機の受信ポート。仮想ロボットは robot_port + id
     bind_host: str = "0.0.0.0"
     control_hz: float = 20.0
+    sync_to_vision: bool = True         # world_state 受信の直後に制御周期を回す（遅延短縮）
     disconnect_timeout_s: float = 2.0
+    auth_key: str = ""                  # 共有鍵。空なら認証なし（docs/protocol.md §3.1）
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> NetworkConfig:
@@ -88,6 +90,7 @@ class FieldConfig:
     aruco_dict: str = "DICT_4X4_50"
     min_blob_area_m2: float = 0.002
     colors: dict[str, ColorRange] = field(default_factory=dict)
+    docks: list[list[float]] = field(default_factory=list)   # 電池が減ったロボットの待機場所 [[x, y], ...]
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> FieldConfig:

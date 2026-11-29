@@ -1,0 +1,13 @@
+# 振付（タイムライン）の例。docs/control.md §8
+#   t は秒（bpm を書くと拍）。各ステップで書いた項目だけが変わり、書かない項目は前のステップのまま。
+#   shape / spacing / center [x, y] / heading [deg] / rotate [deg/s] / speed [m/s]
+#   led: [r, g, b, pattern]（pattern: solid / blink / breath / rainbow）, buzzer: startup / ok / error / chime
+name: デモ（円 → ハート → 回転 → 横一列）
+bpm: null
+loop: true
+steps:
+  - {t: 0,  shape: circle, spacing: 0.30, center: [1.5, 1.0], heading: 90, rotate: 0, led: [0, 120, 255, breath]}
+  - {t: 12, shape: heart, spacing: 0.25, led: [255, 40, 120, solid], buzzer: chime}
+  - {t: 24, shape: circle, rotate: 30, led: [0, 0, 0, rainbow]}
+  - {t: 36, shape: line, spacing: 0.30, heading: 90, rotate: 0, led: [255, 200, 0, blink], buzzer: ok}
+  - {t: 46}

@@ -30,7 +30,8 @@ class VisionResult:
 class VisionPipeline:
     def __init__(self, field_cfg: FieldConfig, calib: FieldCalibration | None = None,
                  robot_ids: range = range(0, 30), marker_height: float = 0.08, camera_height: float = 2.0,
-                 robot_radius: float = 0.06, camera_latency_ms: float = 50.0, auto_calibrate: bool = True):
+                 robot_radius: float = 0.06, camera_latency_ms: float = 50.0, auto_calibrate: bool = True,
+                 calib_smoothing: float = 0.2, color_scale: float = 0.5):
         self.field = field_cfg
         self.calib = calib
         self.robot_ids = robot_ids
@@ -39,8 +40,30 @@ class VisionPipeline:
         self.robot_radius = robot_radius
         self.camera_latency_ms = camera_latency_ms
         self.auto_calibrate = auto_calibrate
+        # 四隅マーカーの検出位置の揺れが全ロボットの座標の揺れにならないよう、四隅の画像座標を指数移動平均する
+        # （1 で平滑化なし）。カメラが動いたら（20 px 以上の跳び）すぐ追従する
+        self.calib_smoothing = calib_smoothing
+        self.color_scale = color_scale        # 色検出は縮小画像で行う（重心と面積は縮尺を戻せばよい）
         self.tracker = ArucoTracker(field_cfg.aruco_dict)
         self.frame = 0
+        self._corner_px: np.ndarray | None = None
+
+    CORNER_JUMP_PX = 20.0
+
+    def _update_calibration(self, markers: dict[int, np.ndarray], size: tuple[int, int]) -> None:
+        ids = self.field.corner_marker_ids
+        if not all(i in markers for i in ids):
+            return
+        pts = np.array([markers[i].reshape(4, 2).mean(axis=0) for i in ids])
+        if self._corner_px is None or np.max(np.linalg.norm(pts - self._corner_px, axis=1)) > self.CORNER_JUMP_PX:
+            self._corner_px = pts
+        else:
+            a = self.calib_smoothing
+            self._corner_px = (1 - a) * self._corner_px + a * pts
+        f = self.field
+        self.calib = FieldCalibration.from_points(
+            self._corner_px, [(0.0, 0.0), (f.width, 0.0), (f.width, f.height), (0.0, f.height)],
+            size, self.camera_height, source="markers")
 
     def process(self, frame_bgr: np.ndarray, t_capture: float | None = None) -> VisionResult:
         t0 = time.perf_counter()
@@ -49,9 +72,7 @@ class VisionPipeline:
         markers = self.tracker.detect(gray)
         h, w = gray.shape
         if self.auto_calibrate:
-            c = FieldCalibration.from_corner_markers(markers, self.field, (w, h), self.camera_height)
-            if c is not None:
-                self.calib = c
+            self._update_calibration(markers, (w, h))
         self.frame += 1
         ws = m.WorldState(frame=self.frame, field=m.FieldSize(self.field.width, self.field.height))
         result = VisionResult(world=ws, markers=markers, calibrated=self.calib is not None)
@@ -65,14 +86,19 @@ class VisionPipeline:
                     rad = side * self.robot_radius / self.field.robot_marker_size * 1.2
                     cv2.circle(exclude, tuple(map(int, c.mean(axis=0))), int(rad), 255, -1)
                 cv2.fillConvexPoly(exclude, c.astype(np.int32), 255)
-            hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+            k = self.color_scale if 0 < self.color_scale < 1 else 1.0
+            small = frame_bgr if k == 1.0 else cv2.resize(frame_bgr, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+            hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+            if k != 1.0:
+                exclude = cv2.resize(exclude, (hsv.shape[1], hsv.shape[0]), interpolation=cv2.INTER_NEAREST)
+            kernel = max(3, int(round(5 * k)) | 1)
             for kind, attr in KINDS.items():
                 rng = self.field.colors.get(kind)
                 if rng is None:
                     continue
-                mask = color_mask(hsv, rng)
+                mask = color_mask(hsv, rng, kernel)
                 mask[exclude > 0] = 0
-                blobs = detect_blobs(mask, self.calib, self.field.min_blob_area_m2)
+                blobs = detect_blobs(mask, self.calib, self.field.min_blob_area_m2, scale=1.0 / k)
                 result.blobs[kind] = blobs
                 setattr(ws, attr, [b for b, _ in blobs])
         result.process_ms = (time.perf_counter() - t0) * 1000.0

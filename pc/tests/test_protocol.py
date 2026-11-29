@@ -100,3 +100,123 @@ def test_udp_loopback():
     finally:
         rx.close()
         tx.close()
+
+
+# ---------------------------------------------------------------- 異常系 (PROJECT_REVIEW B2/B5/B6)
+BAD_PACKETS = [
+    b'{"v":1,"type":"ping","src":"op","seq":"abc","t_ms":0,"nonce":1}',     # seq が文字列
+    b'{"v":1,"type":["x"],"src":"op","seq":0,"t_ms":0}',                    # type が配列
+    b'{"v":1,"type":"cmd_vel","src":"op","seq":0,"t_ms":0,"vx":NaN}',       # NaN
+    b'{"v":1,"type":"cmd_vel","src":"op","seq":0,"t_ms":0,"vx":Infinity}',
+    b'{"v":1,"type":"cmd_vel","src":"op","seq":0,"t_ms":0,"vx":null}',      # 必須フィールドが null
+    b'{"v":1,"type":"params","src":"robot:1","seq":0,"t_ms":0,"values":{"kp":"x"}}',
+    b'{"v":1,"type":"hello","src":5,"seq":0,"t_ms":0}',                      # src が数値
+    b'{"v":1,"type":"hello","src":"robot:1","seq":0,"t_ms":0,"caps":[1,2]}',
+    b'{"v":true,"type":"ping","src":"op","seq":0,"t_ms":0}',
+    b'[' * 100000,
+    b'\xff\xfe',
+]
+
+
+@pytest.mark.parametrize("raw", BAD_PACKETS)
+def test_bad_packets_raise_only_protocol_error(raw):
+    with pytest.raises(ProtocolError):
+        decode(raw)
+
+
+def test_receiver_survives_bad_packets():
+    """壊れたパケットを受けても受信スレッドは止まらない."""
+    received = []
+    rx = UdpEndpoint("op", "127.0.0.1", 0, on_message=lambda env, addr: received.append(env)).start()
+    tx = UdpEndpoint("robot:1", "127.0.0.1", 0)
+    try:
+        for raw in BAD_PACKETS[:9]:
+            tx._sock.sendto(raw, ("127.0.0.1", rx.port))
+        tx.send(Hello(robot_id=1), ("127.0.0.1", rx.port))
+        deadline = time.monotonic() + 2.0
+        while not received and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert received and rx.rx_errors >= 9
+    finally:
+        rx.close()
+        tx.close()
+
+
+def test_fit_world_state_drops_small_objects_first():
+    from coco_link.protocol import fit_world_state
+    ws = WorldState(frame=1, field=FieldSize(3, 2),
+                    robots=[DetectedRobot(i, 1.2345, 0.9876, -1.2345, 0.5 + i / 100) for i in range(20)],
+                    persons=[DetectedObject(1.2345, 0.9876, 0.15)] * 3,
+                    obstacles=[DetectedObject(1.2345, 0.9876, 0.1)] * 5,
+                    cargo=[DetectedObject(1.2345, 0.9876, 0.05)] * 5)
+    with pytest.raises(ProtocolError):
+        encode(ws, "vision")
+    fit = fit_world_state(ws)
+    assert len(encode(fit, "vision", 0xFFFFFFFF, 0xFFFFFFFF)) <= MAX_DATAGRAM
+    assert len(fit.cargo) <= len(fit.obstacles) <= len(fit.persons)   # 小さい物から削る
+    small = WorldState(robots=[DetectedRobot(1, 1.23456, 0, 0)])
+    assert fit_world_state(small) is small                            # 収まるならそのまま
+
+
+def test_sender_is_thread_safe():
+    import threading
+    s = Sender("op")
+    seqs = []
+
+    def worker():
+        for _ in range(500):
+            seqs.append(decode(s.encode(SetLed())).seq)
+    ts = [threading.Thread(target=worker) for _ in range(4)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert sorted(seqs) == list(range(2000))
+
+
+# ---------------------------------------------------------------- 認証 (PROJECT_REVIEW F12)
+def test_hmac_sign_and_verify():
+    key = b"shared-secret"
+    raw = encode(CmdVel(vx=0.1), "op", 5, 100, key)
+    assert raw.endswith(b'"}') and b'"auth":"' in raw
+    assert decode(raw, key).msg == CmdVel(vx=0.1)
+    with pytest.raises(ProtocolError, match="missing auth"):
+        decode(encode(CmdVel(vx=0.1), "op", 5, 100), key)          # タグなし
+    with pytest.raises(ProtocolError, match="bad auth"):
+        decode(raw.replace(b'"vx":0.1', b'"vx":0.4'), key)         # 改ざん
+    with pytest.raises(ProtocolError, match="bad auth"):
+        decode(encode(CmdVel(vx=0.1), "op", 5, 100, b"other"), key)
+    assert decode(raw).msg == CmdVel(vx=0.1)                       # 鍵なしの受信側は auth を無視
+    h = Hello(robot_id=1, mac="02:00:00:00:00:01")
+    assert decode(encode(h, "robot:1", 0, 0, key), key).msg == h     # hello の mac（MAC アドレス）と混同しない
+
+
+def test_authenticated_endpoint_rejects_replay_and_unsigned():
+    received = []
+    rx = UdpEndpoint("robot:1", "127.0.0.1", 0, on_message=lambda env, addr: received.append(env.seq),
+                     auth_key="k").start()
+    tx = UdpEndpoint("op", "127.0.0.1", 0, auth_key="k")
+    plain = UdpEndpoint("op2", "127.0.0.1", 0)
+    try:
+        dst = ("127.0.0.1", rx.port)
+        raw0 = tx.sender.encode(CmdVel(vx=0.1))
+        tx._sock.sendto(raw0, dst)
+        tx.send(CmdVel(vx=0.2), dst)
+        tx._sock.sendto(raw0, dst)          # 録ったものの送り直し
+        plain.send(CmdVel(vx=0.3), dst)      # 鍵を知らない
+        deadline = time.monotonic() + 2.0
+        while len(received) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        assert received == [0, 1] and rx.rx_errors == 2
+    finally:
+        rx.close()
+        tx.close()
+        plain.close()
+
+
+def test_claim_roundtrip_and_owner_field():
+    from coco_link.protocol import Claim
+    env = decode(encode(Claim(session=1234, force=True), "op"))
+    assert env.msg == Claim(session=1234, force=True)
+    assert decode(encode(Telemetry(owner=99), "robot:1")).msg.owner == 99

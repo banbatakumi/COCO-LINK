@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
-from PySide6.QtGui import QAction, QKeyEvent
+from PySide6.QtGui import QAction, QGuiApplication, QKeyEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import QLabel, QMainWindow, QPushButton, QSplitter, QTabWidget, QToolBar, QWidget
 
 from ...fleet.control_core import ControlCore
 from .field_view import OperatorFieldView
+from .link_panel import LinkPanel
 from .mode_panel import ModePanel
 from .robot_table import RobotTable
 from .teleop_panel import TeleopPanel
@@ -28,6 +29,8 @@ class OperatorWindow(QMainWindow):
         self.tabs = QTabWidget()
         self.tabs.addTab(self.mode_panel, "モード")
         self.tabs.addTab(self.teleop, "手動操作")
+        self.link_panel = LinkPanel(core)
+        self.tabs.addTab(self.link_panel, "通信品質")
         self.tabs.setMinimumWidth(380)
 
         top = QSplitter(Qt.Orientation.Horizontal)
@@ -52,6 +55,14 @@ class OperatorWindow(QMainWindow):
         self._key_filter = _KeyFilter(self)
         self.field.installEventFilter(self._key_filter)
         self.table.installEventFilter(self._key_filter)
+        # E-STOP はどこにフォーカスがあっても効くようにアプリ全体のショートカットにする (B4)
+        self._estop_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Escape), self)
+        self._estop_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        self._estop_shortcut.activated.connect(self.core.estop_all)
+        # アプリが非アクティブになったら（Alt+Tab 等）押しっぱなしのキーを離す (B4)
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(self._app_state_changed)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh)
@@ -74,6 +85,14 @@ class OperatorWindow(QMainWindow):
         safety = QAction("超音波セーフティ", self, checkable=True, checked=True)
         safety.toggled.connect(lambda v: setattr(self.core, "safety_enabled", v))
         tb.addAction(safety)
+        person = QAction("人の近くで減速", self, checkable=True, checked=True)
+        person.setToolTip("人（緑）の外周から 30 cm 以内では 0.15 m/s 以下にする（全モード）")
+        person.toggled.connect(lambda v: setattr(self.core, "person_zone_enabled", v))
+        tb.addAction(person)
+        battery = QAction("バッテリー管理", self, checkable=True, checked=True)
+        battery.setToolTip("電池が 4.4 V を下回ったロボットを隊形から外し、待機場所へ下げる")
+        battery.toggled.connect(lambda v: setattr(self.core.battery, "active", v))
+        tb.addAction(battery)
         trails = QAction("軌跡表示", self, checkable=True, checked=True)
         trails.toggled.connect(lambda v: setattr(self.field, "show_trails", v))
         tb.addAction(trails)
@@ -109,6 +128,15 @@ class OperatorWindow(QMainWindow):
             if hasattr(w, "set_robot") and w is not self.teleop:
                 w.set_robot(rid)
 
+    def _app_state_changed(self, state) -> None:
+        if state != Qt.ApplicationState.ApplicationActive:
+            self.teleop.release_all()
+
+    def changeEvent(self, e) -> None:
+        if e.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self.teleop.release_all()
+        super().changeEvent(e)
+
     def _refresh(self) -> None:
         snap = self.core.snapshot
         self.field.set_snapshot(snap)
@@ -116,15 +144,31 @@ class OperatorWindow(QMainWindow):
         if self._tick % 3 == 0:
             self.table.refresh(snap)
             self.mode_panel.refresh()
+            if self.tabs.currentWidget() is self.link_panel:
+                self.link_panel.refresh()
             n_conn = len(self.core.fleet.connected_ids())
             va = snap.world.vision_age
             vision = f"{va * 1000:.0f} ms 前" if va < 10 else "未受信"
+            lat = snap.world.vision_latency_s
+            warn = []
+            if snap.estopped:
+                warn.append("⚠ E-STOP 中" + (f"（未確認: {', '.join(f'#{r}' for r in snap.estop_pending)}）"
+                                            if snap.estop_pending else "（全台停止を確認）"))
+            if va < 10 and lat > 0.3:
+                warn.append(f"⚠ ビジョン遅延 {lat * 1000:.0f} ms（カメラのバッファを確認）")
+            if snap.mode_error:
+                warn.append("⚠ " + snap.mode_error)
+            retiring = sorted(self.core.battery.retiring)
+            if retiring:
+                warn.append("🔋 退避中: " + ", ".join(f"#{r}" for r in retiring))
             self.status.setText(
-                f"制御 {snap.loop_hz:4.1f} Hz   接続 {n_conn} 台   ビジョン {vision}   "
+                f"制御 {snap.loop_hz:4.1f} Hz (p99 {snap.timing.period_p99_ms:.0f} ms)   接続 {n_conn} 台   "
+                f"ビジョン {vision}   "
                 f"受信ポート robot:{self.core.fleet.endpoint.port} vision:{self.core.world_model.endpoint.port}"
-                + ("   ⚠ E-STOP 中" if snap.estopped else "")
+                + "".join("   " + w for w in warn)
                 + (f"   ● 記録中 {self.logger.count} msgs" if getattr(self, "logger", None) and self.logger.recording
-                   else ""))
+                   else "")
+                + (f"   🌐 {self.web_url}" if getattr(self, "web_url", None) else ""))
 
     def closeEvent(self, e) -> None:
         self.timer.stop()
@@ -137,6 +181,9 @@ class _KeyFilter(QObject):
         self.win = win
 
     def eventFilter(self, obj, event) -> bool:
+        if event.type() == QEvent.Type.FocusOut:
+            self.win.teleop.release_all()      # フォーカスが外れたら押しっぱなしを解除 (B4)
+            return False
         if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
             if not event.isAutoRepeat():
                 return self.win.teleop.key_pressed(event.key())

@@ -70,6 +70,7 @@ class SimEngine:
     def remove_robot(self, robot_id: int) -> None:
         with self.lock:
             self.robots.pop(robot_id, None)
+            self._sensor_cache.pop(robot_id, None)
 
     def add_body(self, kind: str, x: float, y: float, r: float | None = None) -> CircleBody:
         with self.lock:
@@ -86,6 +87,7 @@ class SimEngine:
     def clear(self) -> None:
         with self.lock:
             self.robots.clear()
+            self._sensor_cache.clear()
             self.bodies.clear()
 
     def pick(self, x: float, y: float) -> SimRobot | CircleBody | None:
@@ -103,10 +105,10 @@ class SimEngine:
         return [b for b in self.bodies if b.kind == "person"]
 
     # ------------------------------------------------------------ 通信（仮想ロボットノードから呼ばれる）
-    def deliver(self, robot_id: int, msg: m.Message) -> list[m.Message]:
+    def deliver(self, robot_id: int, msg: m.Message, sender: object = None) -> list[m.Message]:
         with self.lock:
             robot = self.robots.get(robot_id)
-            return robot.firmware.handle_message(msg) if robot else []
+            return robot.firmware.handle_message(msg, sender) if robot else []
 
     # ------------------------------------------------------------ 時間発展
     def step(self, dt: float = 1.0 / PHYSICS_HZ) -> None:

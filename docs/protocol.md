@@ -41,7 +41,22 @@ Robot                                     Operator
 2. 操作GUIは `hello` の送信元 `(IP, port)` を、そのロボットへの送信先として記録する。
 3. ロボットは、自分宛てに正しいメッセージを送ってきた最後の送信元を operator アドレスとして記憶し、以降 `telemetry` をそこへ unicast する。
 4. operator 未確定の間、ロボットは `telemetry` を送らない（`hello` のみ）。
+   operator 確定後は `hello` もその operator へ unicast する。operator から 3 s 何も届かなければ未確定に戻り、`hello` を `operator_host` 宛てに戻す。
 5. 操作GUIは 2 秒間何も受信しないロボットを「切断」として表示する。
+
+### 2.2 制御権（複数の operator がいるとき）
+
+同じ Wi-Fi で 2 台目の操作PCが起動しても、2 台の PC が同時にロボットへ指令しないようにする仕組み。
+
+1. operator は起動時にランダムな `session`（31 bit, 0 以外）を決め、ロボットを見つけたらすぐ、その後は 1 Hz で `claim` を送る
+2. ロボットは制御権を持つ operator がいなければ `claim` を受け入れ、その `session` と送信元アドレスを覚える。
+   制御権を持つ operator から 3 s 何も届かなければ制御権を手放す
+3. 制御権があるとき、ロボットは **それ以外の送信元からの `cmd_vel` / `cmd_wheel` / `stop` / `set_param` / `set_led` / `buzzer` / `clear_estop` を無視** する。
+   **`estop`・`ping`・`get_params`・`claim` は誰からでも受ける**（非常停止はどの PC からでも押せる）
+4. `claim` には応答として `telemetry` を 1 回返す。`telemetry.owner` が自分の `session` でなければ「他の操作PCが制御中」と表示する。
+   `force: true` の `claim` で制御権を奪える（操作GUIの「制御権を取る」）
+5. 制御権がある間、`telemetry` は制御権を持つ operator へ送る
+6. 誰も `claim` していなければ従来どおり誰の指令でも受ける（`nc` での手動試験・遅延計測ツール用）
 
 ## 3. 共通エンベロープ
 
@@ -61,6 +76,17 @@ Robot                                     Operator
 ```
 
 未知の `type`・未知のキーは **無視** する（前方互換）。
+
+### 3.1 認証（任意）
+
+全プロセスとロボットに同じ共有鍵 `auth_key`（`pc/config/network.yaml`、ロボットは NVS の非公開キー）を設定すると有効になる。空なら無効。
+
+- 送信側は、`auth` を除いた JSON のバイト列 $B$ に対し `HMAC-SHA256(auth_key, B)` の先頭 8 byte を 16 桁の小文字 16 進数にし、
+  末尾の `}` の直前に `,"auth":"<16桁>"` を付け足す（例 `{...,"wz":-0.3,"auth":"9f2c4e01a7b3d856"}`）
+- 受信側は、末尾の `,"auth":"..."` を取り除いて `}` を戻したバイト列で検証し、無い・違うメッセージは破棄する
+- さらに送信者（`src`）ごとに `seq` が前回より進んでいるものだけ受ける（録ったパケットの送り直し対策）。3 s 何も来なかった送信者は受け入れ直す（再起動で seq が 0 に戻るため）
+- `hello` の `mac`（ロボットの MAC アドレス）とは別のキー
+数値に `NaN` / `Infinity` を含むメッセージ、エンベロープの型が違うメッセージ（`seq` が文字列など）は **破棄** する。
 
 ## 4. 座標系と単位
 
@@ -84,7 +110,8 @@ Robot                                     Operator
 | `buzzer` | `freq_hz`, `dur_ms` **または** `melody` (`"startup"`/`"ok"`/`"error"`/`"chime"`) | `freq_hz=0` で停止 |
 | `set_param` | `key` (string), `value` (number) | パラメータ書き込み（RAM と NVS）。応答として `params` を返す |
 | `get_params` | – | 全パラメータ要求。応答は `params` |
-| `ping` | `nonce` (uint32) | 応答は同じ `nonce` を持つ `pong`。RTT 計測用 |
+| `ping` | `nonce` (uint32) | 応答は同じ `nonce` を持つ `pong`。RTT 計測用。`pong` の `t_ms` はロボットが応答を作った時刻で、operator はこれと往復時間から時計のずれを推定する |
+| `claim` | `session` (uint32, 0 以外), `force` (bool) | 制御権の要求（§2.2）。応答として `telemetry` を 1 回返す |
 
 ### 5.2 robot → operator
 
@@ -112,6 +139,7 @@ Robot                                     Operator
 | `rssi` | int [dBm] | Wi-Fi 受信強度 |
 | `loop_dt_us` | int [µs] | 制御ループ周期の実測値（リアルタイム性の監視） |
 | `rx_count` | uint32 | 受信した有効メッセージ数（パケットロス評価） |
+| `owner` | uint32 | 制御権を持つ operator の `session`（0 = なし, §2.2） |
 
 ### 5.3 vision → operator
 
@@ -130,7 +158,8 @@ Robot                                     Operator
 | `obstacles` | `[{x, y, r}]` | 赤色領域（障害物） |
 | `cargo` | `[{x, y, r}]` | 青色領域（物資） |
 
-1400 byte を超えそうな場合、`conf` の低い順・面積の小さい順に要素を削る。
+1400 byte を超えそうな場合は、まず座標を mm（小数 3 桁）に丸め、それでも超えるなら **面積の小さい物体から**、
+次に **`conf` の低いロボットから** 要素を削る（Python 実装: `protocol/codec.py::fit_world_state`。vision とシミュレータが送信前に必ず通す）。
 
 ## 6. タイミングとフェイルセーフ
 
@@ -147,7 +176,7 @@ Robot                                     Operator
 
 | key | 既定値 | 単位 | 説明 |
 |---|---|---|---|
-| `robot_id` | 1 | – | 変更後は再起動で反映 |
+| `robot_id` | 1 | – | NVS に保存し、再起動で反映（操作GUIの「ID を書き込む」は `hello` の送信元へ直接送るので、ID が重複していても目的のロボットに届く） |
 | `wheel_radius` | 0.021 | m | 同定で更新 |
 | `tread` | 0.090 | m | 左右車輪間距離（実効値）。同定で更新 |
 | `max_v` | 0.40 | m/s | |

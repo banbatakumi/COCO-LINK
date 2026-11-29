@@ -66,7 +66,7 @@ class OperatorFieldView(FieldCanvas):
         for rid, r in sorted(w.robots.items()):
             if r.pose is None:
                 continue
-            outline = QColor(255, 200, 0) if rid == self.selected else None
+            outline = QColor(255, 200, 0) if rid == self.selected else (QColor(255, 120, 0) if r.retiring else None)
             alpha = 255 if r.pose_source == "vision" else 140
             self.draw_robot(p, r.pose.x, r.pose.y, r.pose.th, r.params.body_radius, robot_color(rid),
                             f"#{rid}", outline=outline, alpha=alpha)
@@ -88,7 +88,10 @@ class OperatorFieldView(FieldCanvas):
             f = QFont("", 22)
             f.setBold(True)
             p.setFont(f)
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter, "E-STOP")
+            text = "E-STOP"
+            if snap.estop_pending:
+                text += "  未確認: " + " ".join(f"#{r}" for r in snap.estop_pending)
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignHCenter, text)
         elif snap.world.vision_age > 1.0:
             p.setPen(QColor(200, 100, 0))
             p.setFont(QFont("", 11))
