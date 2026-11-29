@@ -32,6 +32,9 @@ class UdpEndpoint:
         self.rx_count = 0
         self.rx_errors = 0
         self.tx_count = 0
+        self.tx_errors = 0
+        self._count_lock = threading.Lock()
+        self._warned_types: set[str] = set()
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         if sys.platform == "win32":
@@ -65,11 +68,21 @@ class UdpEndpoint:
         """t_ms を省略すると送信時刻を入れる."""
         try:
             self._sock.sendto(self.sender.encode(msg, t_ms), addr)
-            self.tx_count += 1
-            return True
-        except (OSError, ProtocolError) as e:
+        except ProtocolError as e:      # 大きすぎる等: 送る側のバグなので一度は warning で知らせる
+            with self._count_lock:
+                self.tx_errors += 1
+                first = msg.TYPE not in self._warned_types
+                self._warned_types.add(msg.TYPE)
+            (log.warning if first else log.debug)("%s: cannot encode %s: %s", self.name, msg.TYPE, e)
+            return False
+        except OSError as e:
+            with self._count_lock:
+                self.tx_errors += 1
             log.debug("send to %s failed: %s", addr, e)
             return False
+        with self._count_lock:
+            self.tx_count += 1
+        return True
 
     def _loop(self) -> None:
         while self._running:
@@ -88,6 +101,10 @@ class UdpEndpoint:
             except ProtocolError as e:
                 self.rx_errors += 1
                 log.debug("drop packet from %s: %s", addr, e)
+                continue
+            except Exception:   # decode のバグでも受信スレッドは絶対に止めない
+                self.rx_errors += 1
+                log.exception("unexpected error while decoding a packet from %s", addr)
                 continue
             self.rx_count += 1
             if self.on_message is not None:

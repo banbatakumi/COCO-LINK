@@ -122,3 +122,16 @@ def test_mcap_logging_during_run(system, tmp_path):
     path = log.stop()
     topics = {t for t, _, _ in read_mcap(path)}
     assert {"/robot/1/telemetry", "/robot/1/cmd/cmd_vel", "/vision/world_state", "/core/state", "/core/event"} <= topics
+
+
+def test_fleet_drops_message_with_mismatched_robot_id():
+    from coco_link.protocol import Envelope
+    net = NetworkConfig(bind_host="127.0.0.1", operator_robot_port=0, operator_vision_port=0)
+    fleet = FleetManager(net)
+    try:
+        fleet._on_message(Envelope(m.Telemetry(robot_id=0), "robot:3", 0, 0), ("127.0.0.1", 1))
+        assert fleet.robots == {}
+        fleet._on_message(Envelope(m.Telemetry(robot_id=3), "robot:3", 0, 0), ("127.0.0.1", 1))
+        assert list(fleet.robots) == [3]
+    finally:
+        fleet.close()

@@ -8,6 +8,7 @@ import time
 
 from ..common.config import NetworkConfig
 from ..net import UdpEndpoint
+from ..protocol import fit_world_state
 from .engine import PHYSICS_HZ, SimEngine
 from .virtual_robot_node import VirtualRobotNode
 from .vision_emulator import VisionEmulator
@@ -81,7 +82,7 @@ class SimRunner:
                         node.update(dt)
                     for ws in self.vision.update(dt, self.engine.t):
                         if self._vision_ep:
-                            self._vision_ep.send(ws, (self.net.operator_host, self.net.operator_vision_port))
+                            self._vision_ep.send(fit_world_state(ws), (self.net.operator_host, self.net.operator_vision_port))
                 next_t += dt / max(self.speed, 1e-3)
                 steps += 1
             if steps >= self.max_catchup:

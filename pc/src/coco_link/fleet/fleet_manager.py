@@ -44,6 +44,10 @@ class FleetManager:
         rid = msg.robot_id if isinstance(msg, m.Hello | m.Telemetry) else env.robot_id
         if rid is None:
             return
+        if env.robot_id is not None and env.robot_id != rid:
+            # src の ID と本文の robot_id が食い違う（欠落して既定値 0 になった等）→ 信用できないので捨てる
+            log.debug("drop %s: src %s != robot_id %d", msg.TYPE, env.src, rid)
+            return
         now = self.clock()
         with self.lock:
             proxy = self.robots.get(rid)
