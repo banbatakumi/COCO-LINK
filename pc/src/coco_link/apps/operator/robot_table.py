@@ -79,7 +79,7 @@ class RobotTable(QTableWidget):
                 f"{px.telemetry_hz:.0f}" if px else "-",
                 _fmt(px.rtt_ms if px else None, "{:.1f}"),
                 str(t.rssi) if t else "-",
-                ",".join(t.faults) if t and t.faults else "",
+                ",".join((t.faults if t and t.faults else []) + (["退避中(電池)"] if st and st.retiring else [])),
             ]
             for col, text in enumerate(cells):
                 item = self.item(row, col)

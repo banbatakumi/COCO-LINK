@@ -40,7 +40,7 @@ COCO-LINK/
 
 | プロセス | 役割 |
 |---|---|
-| `coco-operator` | モード選択・開始/停止、キーボード操作（走行・LED・ブザー）、接続ロボット一覧（電圧・センサ）、システム同定、MCAP 記録 |
+| `coco-operator` | モード選択・開始/停止（フォーメーション・人追従・経路計画・協調物資運搬・振付）、キーボード操作（走行・LED・ブザー）、接続ロボット一覧（電圧・センサ）、通信品質、システム同定、MCAP 記録、Web リモコン |
 | `coco-sim` | 任意台数のロボット・人・障害物・物資を配置、ドラッグで外乱、前後超音波センサ、個体差 |
 | `coco-vision` | ArUco でロボットの位置・向き、色で人・障害物・物資を認識して送信 |
 
@@ -73,6 +73,10 @@ coco-operator
 - 隊列追従: `coco-sim --scenario scenarios/demo_follow.yaml` → 「人追従（隊列）」を開始し、シミュレータで矢印キーを押して人を歩かせる
 - システム同定: `coco-sim --scenario scenarios/sysid.yaml` → ロボットを選択 →「システム同定」タブ →「同定開始」
 - ビジョンの動作確認（カメラ無し）: `coco-vision --synthetic`
+- 協調物資運搬・経路計画: `coco-sim --scenario scenarios/demo_cargo.yaml` →「協調物資運搬」または「目的地へ移動（経路計画）」を開始し、フィールドをクリックして目的地を決める
+- 振付: 「振付（タイムライン）」を開始（`pc/choreo/*.yaml` に振付を書く）
+- Wi-Fi の悪さを模擬: `coco-sim --scenario ... --net-latency 30 --net-jitter 20 --net-loss 0.05`
+- スマホ・タブレットから操作: `coco-operator --web 8080`（ステータスバーに出る URL をブラウザで開く。トークン付き）
 
 **実機で動かす**: ロボットと PC を同じ Wi-Fi に接続し、`coco-vision --camera 0` と `coco-operator` を起動するだけ
 （ロボットは自動で発見される）。詳細は [docs/vision.md](docs/vision.md)。

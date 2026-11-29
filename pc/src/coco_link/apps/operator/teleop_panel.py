@@ -24,7 +24,8 @@ from ...protocol import messages as m
 
 KEY_HELP = ("<b>キー操作</b>（フィールドビューにフォーカス）<br>"
             "W/↑: 前進　S/↓: 後退　A/←: 左旋回　D/→: 右旋回<br>"
-            "Space: 停止　Esc: 全台 E-STOP")
+            "Space: 停止　Esc: 全台 E-STOP（どの画面でも効く）<br>"
+            "ウィンドウから離れると（Alt+Tab 等）自動で停止")
 
 
 class TeleopPanel(QWidget):
@@ -159,6 +160,16 @@ class TeleopPanel(QWidget):
 
     def key_released(self, key: int) -> None:
         self.keys.discard(key)
+
+    def release_all(self) -> None:
+        """押されているキーをすべて離したことにして止める.
+
+        ウィンドウのフォーカスが外れる（Alt+Tab・ダイアログ）と KeyRelease が届かず、キーが押されたままになって
+        ロボットが走り続けるため、フォーカス喪失時に呼ぶ (PROJECT_REVIEW B4)。
+        """
+        if self.keys and self.robot_id is not None:
+            self.core.set_manual(self.robot_id, 0.0, 0.0)
+        self.keys.clear()
 
     def _drive(self) -> None:
         if self.robot_id is not None:
