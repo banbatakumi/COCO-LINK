@@ -103,10 +103,10 @@ class SimEngine:
         return [b for b in self.bodies if b.kind == "person"]
 
     # ------------------------------------------------------------ 通信（仮想ロボットノードから呼ばれる）
-    def deliver(self, robot_id: int, msg: m.Message) -> list[m.Message]:
+    def deliver(self, robot_id: int, msg: m.Message, sender: object = None) -> list[m.Message]:
         with self.lock:
             robot = self.robots.get(robot_id)
-            return robot.firmware.handle_message(msg) if robot else []
+            return robot.firmware.handle_message(msg, sender) if robot else []
 
     # ------------------------------------------------------------ 時間発展
     def step(self, dt: float = 1.0 / PHYSICS_HZ) -> None:

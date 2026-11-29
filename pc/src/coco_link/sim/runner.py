@@ -35,7 +35,8 @@ class SimRunner:
         self.nodes: dict[int, VirtualRobotNode] = {}
         self.impairment = impairment or NetImpairment()      # ロボット通信とビジョン送信の劣化 (L8)
         self._vision_link = ImpairedLink(self.impairment, seed=999)
-        self._vision_ep = UdpEndpoint("vision", self.net.bind_host, 0, name="sim-vision") if network else None
+        self._vision_ep = UdpEndpoint("vision", self.net.bind_host, 0, name="sim-vision",
+                                      auth_key=self.net.auth_key) if network else None
         self._thread: threading.Thread | None = None
         self._running = False
         self.real_time_factor = 1.0

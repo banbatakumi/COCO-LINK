@@ -247,11 +247,38 @@ u     = clamp(u, -1, 1)
 - 数値フィールドに **NaN / Infinity / null** を含む指令は捨てる（`rx_count` も増やさない）。`isfinite()` で確認する。
   NaN は比較がすべて偽になるのでクランプを素通りし、PI の積分に入ると二度と回復しない。
 
+### 7.1 制御権（protocol §2.2）
+
+- `owner_session`（0 = なし）と `owner_addr`（IP, port）を持つ。制御権を持つ送信元から何か届くたびに時刻を更新し、3 s 途絶えたら手放す
+- `claim`: `owner_session == 0`、同じ `session`、または `force` のときに受け入れる。結果にかかわらず `telemetry` を 1 回返す
+- 制御権があるとき、`owner_addr` 以外からの `cmd_vel` / `cmd_wheel` / `stop` / `set_param` / `set_led` / `buzzer` / `clear_estop` は無視する
+  （`set_param` には現在の `params` を返す）。`estop` / `ping` / `get_params` / `claim` は誰からでも受ける
+- `telemetry` は `owner_addr` があればそこへ、無ければ最後に指令をくれた送信元へ送る。`telemetry.owner` に `owner_session` を入れる
+
+### 7.2 認証（任意, protocol §3.1）
+
+- NVS の非公開キー `auth_key`（シリアルの `auth <key>` で設定。空なら無効）
+- 送信: JSON を `serializeJson` したバイト列で `mbedtls_md_hmac`（SHA-256）を計算し、先頭 8 byte を 16 進にして末尾に `,"auth":"…"` を付け足す
+- 受信: 末尾の `,"auth":"…"` を切り離して検証してから `deserializeJson` する。送信者（`src`）ごとの `seq` が進んでいなければ捨てる
+
 ## 8. パラメータ（NVS）
 
 - `Preferences` 名前空間 `"coco"` に保存。キーは [protocol.md §7](protocol.md#7-パラメータキー一覧set_param--params) と同じ。
 - `set_param` 受信時は値域チェック → RAM 反映 → NVS 保存 → `params` 応答。
-- 追加の非公開キー: `wifi_ssid`, `wifi_pass`, `operator_host`（シリアルからのみ設定）。
+- 追加の非公開キー: `wifi_ssid`, `wifi_pass`, `operator_host`, `auth_key`, `ota_pass`（シリアルからのみ設定）。
+- `set_param robot_id` は NVS に保存するだけで、**再起動後に反映** する（動作中に ID が変わると operator 側の対応が崩れるため）。
+  出荷時は全台 `robot_id = 1` なので、1 台ずつ電源を入れて操作GUIの「制御権・ロボット ID」で MAC を選んで ID を書き込む。
+  ID が重複していると操作GUIの一覧に「ID重複」と出る
+
+### 8.1 OTA 更新（ArduinoOTA）
+
+台数が増えると USB で 1 台ずつ書き込むのが大変なので、Wi-Fi 経由の書き込みに対応する。
+
+- `ArduinoOTA.setHostname("coco-<robot_id>")`、パスワードは NVS の `ota_pass`（空なら OTA 無効）
+- `ArduinoOTA.handle()` は `comm_rx_task` から呼ぶ（`ctrl_task` では呼ばない）
+- **IDLE または FAULT のときだけ** 受け付ける（`onStart` で状態を確認し、走行中なら `ArduinoOTA` の更新を中止する）。開始時はモータ出力 0
+- 書き込み中は LED を青の速い点滅にする
+- 一括更新: `pio run -t upload --upload-port coco-3.local` を ID ごとに実行する（スクリプト化してよい）
 
 ## 9. シリアルコンソール（115200 bps）
 
@@ -260,6 +287,8 @@ u     = clamp(u, -1, 1)
 | `id <n>` | robot_id 設定 |
 | `wifi <ssid> <pass>` | Wi-Fi 設定 |
 | `host <ip>` | operator_host 設定 |
+| `auth <key>` | 認証の共有鍵（空文字で無効, §7.2） |
+| `otapass <pass>` | OTA 更新のパスワード（空文字で無効, §8.1） |
 | `param <key> <value>` | パラメータ設定 |
 | `show` | 全設定と状態表示 |
 | `test motor` / `test us` / `test imu` / `test led` / `test buzzer` | 単体動作試験 |
@@ -294,4 +323,30 @@ u     = clamp(u, -1, 1)
 | ウォッチドッグ | `FirmwareModel.tick()` |
 | メッセージ処理 | `FirmwareModel.handle_message()` |
 
+| §7.1 制御権 | `FirmwareModel.handle_message()`（`owner_session`, `OWNER_ONLY`） |
+| §5.1 エンコーダ固着 | `FirmwareModel._detect_stall()` |
+
 迷ったら Python 版の挙動を正とし、差異を見つけたら本書と Python 版の両方を直すこと。
+
+## 12. ゴールデンテストベクタ（C++ 実装の照合）
+
+`firmware/test_vectors/firmware_model_v1.json` は、参照実装に入力を与えて出力を記録したもの
+（`pc/tools/gen_firmware_vectors.py` で生成。参照実装を変えたら作り直してコミットし、pytest がずれを検出する）。
+
+```json
+{"version":1, "tolerance":{"duty":0.002,"omega":0.01,"batt_v":0.001},
+ "scenarios":[{"name":"wheel_then_watchdog","dt":0.01,"params":{...},
+   "ticks":[{"in":{"packets":[{"from":"10.0.0.10:50000","raw":"{\"v\":1,\"type\":\"cmd_wheel\",...}"}],
+                  "enc_raw":[1234,3020],"batt_adc_v":2.4,"faults":[]},
+             "out":{"duty":[0.0,0.0],"state":"RUNNING","faults":[],"omega":[0.1,0.1],"batt_v":4.8,"owner":0}}, ...]}]}
+```
+
+C++ 側のテストランナー（PlatformIO の native 環境 `pio test -e native`、ハードウェア抽象化した制御部をホスト PC でビルド）は、
+シナリオごとにファームの状態を初期化し、各周期で
+
+1. `packets` の `raw` をその順に通信部の受信処理へ渡す（`from` は送信元アドレス。NaN を含むものは捨てられることの試験）
+2. `enc_raw`・`batt_adc_v`・`faults` をセンサ値として `ctrl_task` の 1 周期（Δt = `dt`）を実行
+3. 出力が `out` と一致することを確かめる（`state`・`faults`・`owner` は完全一致、数値は `tolerance` 以内。C++ は float32 なので少し緩い）
+
+シナリオ: 起動、速度指令とウォッチドッグ、旋回、`cmd_wheel` 後のウォッチドッグ（急発進しない）、E-STOP のラッチと解除、
+低電圧、走行中の故障、エンコーダ固着、NaN の指令、制御権。

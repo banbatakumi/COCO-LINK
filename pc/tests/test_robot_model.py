@@ -217,3 +217,38 @@ def test_non_finite_commands_are_ignored():
     fw.handle_message(m.CmdVel(vx=0.1, wz=0.0))
     run(fw, plant, 0.3)
     assert all(math.isfinite(d) for d in fw.applied)
+
+
+# ---------------------------------------------------------------- 制御権 (PROJECT_REVIEW F12)
+def test_claim_gates_commands_from_other_operators():
+    fw, plant = make()
+    a, b = ("10.0.0.1", 50000), ("10.0.0.2", 50000)
+    fw.handle_message(m.Claim(session=11), a)
+    assert fw.telemetry().owner == 11
+    fw.handle_message(m.CmdVel(vx=0.2), b)                  # 制御権のない operator → 無視
+    assert fw.state == m.STATE_IDLE
+    fw.handle_message(m.Claim(session=22), b)               # 奪えない
+    assert fw.owner_session == 11
+    fw.handle_message(m.EStop(), b)                         # 非常停止は誰からでも
+    assert fw.state == m.STATE_ESTOP
+    fw.handle_message(m.ClearEStop(), b)                    # 解除は制御権を持つ側だけ
+    assert fw.state == m.STATE_ESTOP
+    fw.handle_message(m.ClearEStop(), a)
+    fw.handle_message(m.CmdVel(vx=0.2), a)
+    assert fw.state == m.STATE_RUNNING
+    fw.handle_message(m.Claim(session=22, force=True), b)   # force なら奪える
+    assert fw.owner_session == 22 and fw.owner_addr == b
+
+
+def test_claim_expires_when_operator_goes_silent():
+    fw, plant = make()
+    fw.handle_message(m.Claim(session=11), ("a", 1))
+    run(fw, plant, 3.2)
+    fw.handle_message(m.Claim(session=22), ("b", 1))
+    assert fw.owner_session == 22
+
+
+def test_set_robot_id_is_pending_until_reboot():
+    fw, _ = make()
+    fw.handle_message(m.SetParam(key="robot_id", value=7))
+    assert fw.robot_id == 1 and fw.pending_robot_id == 7

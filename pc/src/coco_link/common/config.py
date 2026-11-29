@@ -59,6 +59,7 @@ class NetworkConfig:
     control_hz: float = 20.0
     sync_to_vision: bool = True         # world_state 受信の直後に制御周期を回す（遅延短縮）
     disconnect_timeout_s: float = 2.0
+    auth_key: str = ""                  # 共有鍵。空なら認証なし（docs/protocol.md §3.1）
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> NetworkConfig:

@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -103,11 +104,32 @@ class TeleopPanel(QWidget):
         self.params_label.setStyleSheet("font-family: monospace; font-size: 10px;")
         h.addRow(self.params_label)
 
+        # 制御権と ID 割当 (PROJECT_REVIEW F11/F12)
+        own = QGroupBox("制御権・ロボット ID")
+        o = QFormLayout(own)
+        claim = QPushButton("このロボットの制御権を取る（他の操作PCから奪う）")
+        claim.clicked.connect(lambda: self.robot_id is not None and self.core.fleet.force_claim(self.robot_id))
+        o.addRow(claim)
+        self.mac_combo = QComboBox()
+        self.new_id = QSpinBox()
+        self.new_id.setRange(0, 29)
+        assign = QPushButton("ID を書き込む（再起動で反映）")
+        assign.clicked.connect(self._assign_id)
+        row4 = QHBoxLayout()
+        row4.addWidget(self.mac_combo, 1)
+        row4.addWidget(self.new_id)
+        row4.addWidget(assign)
+        o.addRow("MAC → 新しい ID", row4)
+        self.id_note = QLabel()
+        self.id_note.setWordWrap(True)
+        o.addRow(self.id_note)
+
         lay = QVBoxLayout(self)
         lay.addWidget(self.robot_label)
         lay.addWidget(drive)
         lay.addWidget(led)
         lay.addWidget(params)
+        lay.addWidget(own)
         lay.addStretch(1)
 
         self.timer = QTimer(self)
@@ -171,7 +193,31 @@ class TeleopPanel(QWidget):
             self.core.set_manual(self.robot_id, 0.0, 0.0)
         self.keys.clear()
 
+    def _assign_id(self) -> None:
+        mac = self.mac_combo.currentData()
+        if mac and self.core.fleet.assign_id(mac, self.new_id.value()):
+            self.id_note.setText(f"{mac} に ID {self.new_id.value()} を書き込みました。ロボットを再起動してください")
+
+    def _refresh_ids(self) -> None:
+        fleet = self.core.fleet
+        with fleet.lock:
+            entries = sorted(fleet.hellos.items(), key=lambda kv: (kv[1][0], kv[0]))
+        labels = [(f"{mac}（今 #{rid}）", mac) for mac, (rid, _a, _t) in entries]
+        if [self.mac_combo.itemData(i) for i in range(self.mac_combo.count())] != [mac for _, mac in labels]:
+            cur = self.mac_combo.currentData()
+            self.mac_combo.clear()
+            for text, mac in labels:
+                self.mac_combo.addItem(text, mac)
+            if cur:
+                self.mac_combo.setCurrentIndex(max(0, self.mac_combo.findData(cur)))
+        conflicts = fleet.id_conflicts()
+        if conflicts:
+            self.id_note.setText("⚠ ID 重複: " + "; ".join(f"#{rid}: {', '.join(macs)}" for rid, macs in conflicts.items()))
+
     def _drive(self) -> None:
+        self._tick = getattr(self, "_tick", 0) + 1
+        if self._tick % 20 == 0:
+            self._refresh_ids()
         if self.robot_id is not None:
             p = self.core.fleet.get(self.robot_id)
             if p and p.params:

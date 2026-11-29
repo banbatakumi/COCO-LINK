@@ -122,6 +122,16 @@ class Ping(Message):
     nonce: int = 0
 
 
+@_register
+@dataclass
+class Claim(Message):
+    """制御権の要求. 制御権を持つ operator 以外の走行指令をロボットは無視する（estop は誰からでも受ける）."""
+
+    TYPE: ClassVar[str] = "claim"
+    session: int = 0       # operator ごとのランダムな番号（0 以外）
+    force: bool = False    # 他の operator が持っていても奪う
+
+
 # ---------------------------------------------------------------- robot -> operator
 @_register
 @dataclass
@@ -173,6 +183,7 @@ class Telemetry(Message):
     rssi: int = 0
     loop_dt_us: int = 0
     rx_count: int = 0
+    owner: int = 0          # 制御権を持つ operator の session（0 = なし）
 
 
 @_register

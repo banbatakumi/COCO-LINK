@@ -11,6 +11,8 @@
    ファームだけで変えずにスキル `change-protocol` の手順で PC 側と同時に変える。
 4. `telemetry` の `t_ms` は送信時刻ではなく「センサ値を取得した制御周期の時刻」（同定精度に効く, spec §7）。
 5. 制御ループ（100 Hz）の中でブロッキング処理（`delay`, `pulseIn`, 大量の `Serial.print`）をしない。
+6. 状態機械・車輪制御は **`test_vectors/firmware_model_v1.json` と一致** させる（firmware_spec §12）。
+   制御部をハードウェアから分離し、PlatformIO の native 環境でベクタを流すテストを作ること。
 
 ## 確認方法
 

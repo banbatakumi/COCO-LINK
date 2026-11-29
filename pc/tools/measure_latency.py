@@ -39,6 +39,7 @@ def main() -> int:
     net = NetworkConfig.load()
     robot_addr: list = []
     ep = UdpEndpoint("op", net.bind_host, net.operator_robot_port,
+                     auth_key=net.auth_key,
                      on_message=lambda env, addr: robot_addr.append(addr)
                      if isinstance(env.msg, m.Hello) and env.msg.robot_id == args.robot else None).start()
     cam = CameraSource(args.camera, args.width, args.height)

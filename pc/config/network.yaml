@@ -7,3 +7,5 @@ bind_host: 0.0.0.0
 control_hz: 20.0             # 上位制御の周期（ビジョンが来ないときの周期）
 sync_to_vision: true         # world_state を受け取った直後に制御を回す（遅延を減らす）
 disconnect_timeout_s: 2.0
+# 認証（任意）: 全プロセスとロボットで同じ文字列にすると、知らない機器からの指令を受け付けなくなる。空なら無効
+auth_key: ""

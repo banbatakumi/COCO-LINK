@@ -6,8 +6,11 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import hmac
 import json
 import math
+import re
 import threading
 import types
 import typing
@@ -19,6 +22,13 @@ from ..common.clock import monotonic_ms
 from .messages import MESSAGE_TYPES, PROTOCOL_VERSION, DetectedObject, Message, WorldState
 
 MAX_DATAGRAM = 1400  # byte (docs/protocol.md §1)
+MAC_HEX = 16         # 認証タグ "auth": HMAC-SHA256 の先頭 8 byte を 16 桁の 16 進数で (docs/protocol.md §3.1)
+_MAC_TAIL = re.compile(rb',"auth":"([0-9a-f]{16})"\}\s*$')   # hello の "mac"（MAC アドレス）とは別物
+
+
+def sign(body: bytes, key: bytes) -> str:
+    """auth を除いた JSON バイト列に対する認証タグ."""
+    return hmac.new(key, body, hashlib.sha256).hexdigest()[:MAC_HEX]
 
 
 class ProtocolError(ValueError):
@@ -67,9 +77,12 @@ def _envelope_dict(msg: Message, src: str, seq: int, t_ms: int) -> dict[str, Any
     return data
 
 
-def encode(msg: Message, src: str, seq: int = 0, t_ms: int | None = None) -> bytes:
+def encode(msg: Message, src: str, seq: int = 0, t_ms: int | None = None, key: bytes | None = None) -> bytes:
+    """key を与えると末尾に認証タグ "auth" を付ける（auth 以外の部分の HMAC）."""
     data = _envelope_dict(msg, src, seq, monotonic_ms() if t_ms is None else t_ms)
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if key:
+        raw = raw[:-1] + b',"auth":"' + sign(raw, key).encode() + b'"}'
     if len(raw) > MAX_DATAGRAM:
         raise ProtocolError(f"message too large: {len(raw)} bytes ({msg.TYPE})")
     return raw
@@ -150,12 +163,25 @@ def _envelope_int(data: dict, key: str) -> int:
     return v
 
 
-def decode(raw: bytes) -> Envelope:
+def verify(raw: bytes, key: bytes) -> bytes:
+    """認証タグを確かめ、auth を除いたバイト列を返す. 無い・違うなら ProtocolError."""
+    mt = _MAC_TAIL.search(raw)
+    if mt is None:
+        raise ProtocolError("missing auth")
+    body = raw[:mt.start()] + b"}"
+    if not hmac.compare_digest(sign(body, key), mt.group(1).decode()):
+        raise ProtocolError("bad auth")
+    return body
+
+
+def decode(raw: bytes, key: bytes | None = None) -> Envelope:
     """バイト列を解析する. 不正なものはすべて ProtocolError（それ以外の例外は出さない）.
 
     NaN / Infinity、エンベロープの型違い、フィールドの型違い、未知 type も ProtocolError。
     受信スレッドが想定外の例外で止まらないようにするため、ここで型を全部確かめる (PROJECT_REVIEW B2)。
     """
+    if key:
+        raw = verify(raw, key)
     try:
         data = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
@@ -175,7 +201,7 @@ def decode(raw: bytes) -> Envelope:
         raise ProtocolError(f"src must be string, got {src!r}")
     seq, t_ms = _envelope_int(data, "seq"), _envelope_int(data, "t_ms")
     try:
-        msg = _from_jsonable(cls, {k: v for k, v in data.items() if k not in ("v", "type", "src", "seq", "t_ms")})
+        msg = _from_jsonable(cls, {k: v for k, v in data.items() if k not in ("v", "type", "src", "seq", "t_ms", "auth")})
     except ProtocolError:
         raise
     except (TypeError, ValueError, OverflowError) as e:
@@ -220,13 +246,14 @@ def fit_world_state(ws: WorldState, limit: int = MAX_DATAGRAM, src: str = "visio
 class Sender:
     """送信者ごとの seq を管理してエンコードする."""
 
-    def __init__(self, src: str):
+    def __init__(self, src: str, key: bytes | None = None):
         self.src = src
+        self.key = key
         self._seq = 0
         self._lock = threading.Lock()     # 制御スレッドと GUI スレッドから同時に送られるため
 
     def encode(self, msg: Message, t_ms: int | None = None) -> bytes:
         with self._lock:
-            raw = encode(msg, self.src, self._seq, t_ms)
+            raw = encode(msg, self.src, self._seq, t_ms, self.key)
             self._seq = (self._seq + 1) & 0xFFFFFFFF
         return raw

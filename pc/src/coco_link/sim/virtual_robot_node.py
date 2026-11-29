@@ -32,7 +32,8 @@ class VirtualRobotNode:
         self._operator_rx_t = 0.0
         self.endpoint = UdpEndpoint(f"robot:{robot_id}", net.bind_host,
                                     sim_robot_port(robot_id, net.robot_port) if port is None else port,
-                                    on_message=self._on_message, name=f"vrobot{robot_id}")
+                                    on_message=self._on_message, name=f"vrobot{robot_id}",
+                                    auth_key=net.auth_key)
         self._hello_acc = 1.0
         self._telem_acc = 0.0
         # 通信劣化（L8）: 受信も送信も遅延・ロスさせる。無効なら素通り
@@ -67,7 +68,7 @@ class VirtualRobotNode:
     def _handle(self, env: Envelope, addr: Address) -> None:
         self.operator = addr
         self._operator_rx_t = time.monotonic()
-        replies = self.engine.deliver(self.robot_id, env.msg)
+        replies = self.engine.deliver(self.robot_id, env.msg, addr)
         with self.engine.lock:
             robot = self.engine.robots.get(self.robot_id)
             t_ms = int(robot.firmware.t * 1000) & 0xFFFFFFFF if robot else None
@@ -96,6 +97,7 @@ class VirtualRobotNode:
                 telem = fw.telemetry()
             # 実機同様、t_ms はロボット自身の時計（テレメトリ値を取得した制御周期の時刻）
             t_ms = int(fw.t * 1000) & 0xFFFFFFFF
+            owner_addr = fw.owner_addr      # 制御権を持つ operator がいればテレメトリはそこへ
         if self.operator is not None and time.monotonic() - self._operator_rx_t > OPERATOR_TIMEOUT_S:
             self.operator = None      # operator が居なくなった → 未確定に戻す
         self._hello_acc += dt
@@ -109,5 +111,6 @@ class VirtualRobotNode:
                     truth = m.SimTruth(values=robot.truth_dict()) if robot else None
                 if truth is not None:
                     self._send(truth, self.operator, t_ms)
-        if telem is not None and self.operator is not None:
-            self._send(telem, self.operator, t_ms)
+        dest_t = owner_addr or self.operator
+        if telem is not None and dest_t is not None:
+            self._send(telem, dest_t, t_ms)

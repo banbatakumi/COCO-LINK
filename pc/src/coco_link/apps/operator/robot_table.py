@@ -56,6 +56,7 @@ class RobotTable(QTableWidget):
         with self.fleet.lock:
             proxies = dict(self.fleet.robots)
         ids = sorted(set(proxies) | set(snap.world.robots))
+        conflicts = self.fleet.id_conflicts()
         if ids != self._ids:
             self._ids = ids
             self.setRowCount(len(ids))
@@ -79,7 +80,9 @@ class RobotTable(QTableWidget):
                 f"{px.telemetry_hz:.0f}" if px else "-",
                 _fmt(px.rtt_ms if px else None, "{:.1f}"),
                 str(t.rssi) if t else "-",
-                ",".join((t.faults if t and t.faults else []) + (["退避中(電池)"] if st and st.retiring else [])),
+                ",".join((t.faults if t and t.faults else []) + (["退避中(電池)"] if st and st.retiring else [])
+                         + (["他の操作PCが制御中"] if st and st.owned_by_other else [])
+                         + (["ID重複"] if rid in conflicts else [])),
             ]
             for col, text in enumerate(cells):
                 item = self.item(row, col)

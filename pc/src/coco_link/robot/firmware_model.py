@@ -27,6 +27,9 @@ LOW_BATT_HYST_V = 0.2
 STALL_DUTY = 0.5            # |duty| がこれ以上
 STALL_W = 0.5               # かつ |ω| がこれ未満 [rad/s]
 STALL_HOLD_S = 1.0          # が続いたら enc_stall_l / enc_stall_r
+OWNER_TIMEOUT_S = 3.0       # 制御権を持つ operator から何も届かなければ制御権を手放す (spec §7.1)
+# 制御権を持つ operator 以外からは受け付けないメッセージ（estop / ping / get_params / claim は誰からでも受ける）
+OWNER_ONLY = (m.CmdVel, m.CmdWheel, m.Stop, m.SetParam, m.SetLed, m.Buzzer, m.ClearEStop)
 # 走行に必須なデバイスの故障（接頭辞）。これがあると FAULT になる (spec §4)
 REQUIRED_FAULT_PREFIXES = ("enc", "motor")
 
@@ -177,6 +180,10 @@ class FirmwareModel:
         self.state = m.STATE_BOOT
         self.faults: list[str] = []
         self._latched_faults: list[str] = []  # 走行中に検出した故障（clear_estop で解除）
+        self.owner_session = 0                # 制御権 (spec §7.1)
+        self.owner_addr: object = None
+        self._owner_rx_t = 0.0
+        self.pending_robot_id: int | None = None   # set_param robot_id は再起動後に反映
         self._stall_t = [0.0, 0.0]            # 固着状態が続いている時間 [s]
         self.rx_count = 0
         self.t = 0.0                          # 起動からの時刻 [s]
@@ -221,15 +228,32 @@ class FirmwareModel:
             robot_id=self.robot_id, state=self.state, faults=list(self.faults), batt_v=round(self.batt_v, 3),
             us_front_m=s.us_front_m, us_rear_m=s.us_rear_m, imu=s.imu,
             enc=m.Encoders(self._theta[0], self._theta[1], self._omega[0], self._omega[1]),
-            applied=m.WheelDuty(*self.applied), rssi=s.rssi, loop_dt_us=self.loop_dt_us, rx_count=self.rx_count)
+            applied=m.WheelDuty(*self.applied), rssi=s.rssi, loop_dt_us=self.loop_dt_us, rx_count=self.rx_count,
+            owner=self.owner_session)
 
     def params_msg(self) -> m.Params:
         return m.Params(values=dict(self.params))
 
-    def handle_message(self, msg: m.Message) -> list[m.Message]:
-        """受信メッセージを処理し、返信メッセージのリストを返す (spec §4, §7)."""
+    def handle_message(self, msg: m.Message, sender: object = None) -> list[m.Message]:
+        """受信メッセージを処理し、返信メッセージのリストを返す (spec §4, §7).
+
+        sender は送信元（IP, ポート）。None なら制御権の確認をしない（テスト・単体利用）。
+        """
         if not _all_finite(msg):        # NaN / Inf を含む指令は捨てる (spec §7)
             return []
+        if self.owner_session and self.t - self._owner_rx_t > OWNER_TIMEOUT_S:
+            self.owner_session, self.owner_addr = 0, None       # operator が居なくなった → 制御権を手放す
+        if sender is not None and sender == self.owner_addr:
+            self._owner_rx_t = self.t
+        if isinstance(msg, m.Claim):
+            if msg.session and (not self.owner_session or msg.session == self.owner_session or msg.force):
+                self.owner_session, self.owner_addr, self._owner_rx_t = msg.session, sender, self.t
+            self.rx_count += 1
+            # 応答として telemetry を 1 回返す（owner で結果が分かる。制御権を奪われた operator もこれで気づける）
+            return [self.telemetry()]
+        if (self.owner_session and sender is not None and sender != self.owner_addr
+                and isinstance(msg, OWNER_ONLY)):
+            return [self.params_msg()] if isinstance(msg, m.SetParam) else []    # 制御権がないので無視
         self.rx_count += 1
         replies: list[m.Message] = []
         st = self.state
@@ -286,7 +310,8 @@ class FirmwareModel:
         v = clamp(float(value), lo, hi)
         if key.startswith(("motor_dir", "enc_dir")):
             v = 1 if v >= 0 else -1
-        if key == "robot_id":  # 再起動で反映 (spec §7)。参照実装ではそのまま保持のみ
+        if key == "robot_id":  # NVS に保存し、再起動で反映 (spec §7)
+            self.pending_robot_id = int(v)
             return True
         self.params[key] = v
         return True

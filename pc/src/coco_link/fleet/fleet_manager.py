@@ -28,8 +28,12 @@ class FleetManager:
         self.robots: dict[int, RobotProxy] = {}
         self.listeners: list[MessageListener] = []
         self.endpoint = UdpEndpoint("op", net.bind_host, net.operator_robot_port if port is None else port,
-                                    on_message=self._on_message, name="fleet")
+                                    on_message=self._on_message, name="fleet", auth_key=net.auth_key)
         self._pings: dict[int, tuple[int, float]] = {}
+        # 制御権 (docs/protocol.md §2.2): operator ごとのランダムな番号。ロボットはこれを持つ operator の指令だけ受ける
+        self.session = random.getrandbits(31) | 1
+        # ID 割当 (F11): hello を MAC ごとに覚える。同じ ID を複数の MAC が名乗っていたら重複
+        self.hellos: dict[str, tuple[int, Address, float]] = {}
 
     def start(self) -> FleetManager:
         self.endpoint.start()
@@ -49,6 +53,7 @@ class FleetManager:
             log.debug("drop %s: src %s != robot_id %d", msg.TYPE, env.src, rid)
             return
         now = self.clock()
+        new_robot = False
         with self.lock:
             proxy = self.robots.get(rid)
             if proxy is None:
@@ -57,11 +62,14 @@ class FleetManager:
                 proxy = RobotProxy(rid, addr)
                 self.robots[rid] = proxy
                 log.info("robot %d discovered at %s:%d", rid, *addr)
+                new_robot = True
             proxy.addr = addr       # IP が変わっても追従
             proxy.link.on_seq(env.seq)
             proxy.last_rx = now
             if isinstance(msg, m.Hello):
                 proxy.hello = msg
+                if msg.mac:
+                    self.hellos[msg.mac] = (rid, addr, now)
             elif isinstance(msg, m.Telemetry):
                 if proxy._telem_times:
                     proxy.link.intervals.append(now - proxy._telem_times[-1])
@@ -87,6 +95,8 @@ class FleetManager:
                     proxy.add_clock_sample(sent[1], now, env.t_ms / 1000.0)
                     if first_sync:
                         proxy.odom.clear()      # 時刻の基準が変わるので、受信時刻で記録した分は捨てる
+        if new_robot:
+            self.send(rid, m.Claim(session=self.session))     # 見つけたらすぐ制御権を取りに行く
         for fn in list(self.listeners):
             fn("rx", rid, msg, now, env.t_ms)
 
@@ -109,11 +119,45 @@ class FleetManager:
             self.send(rid, msg)
 
     def ping_all(self) -> None:
+        """1 Hz: RTT・時計ずれの計測と、制御権の維持（ロボットは 3 s 何も来ないと制御権を手放す）."""
         now = self.clock()
         for rid in self.connected_ids():
             nonce = random.getrandbits(31)
             self._pings[rid] = (nonce, now)
             self.send(rid, m.Ping(nonce=nonce))
+            self.send(rid, m.Claim(session=self.session))
+
+    def force_claim(self, robot_id: int) -> None:
+        """他の operator が持っている制御権を奪う（GUI の「制御権を取る」）."""
+        self.send(robot_id, m.Claim(session=self.session, force=True))
+
+    def owned_by_other(self, robot_id: int) -> bool:
+        p = self.get(robot_id)
+        return bool(p and p.telemetry and p.telemetry.owner not in (0, self.session))
+
+    # ------------------------------------------------------------ ID 割当 (F11)
+    def id_conflicts(self, window_s: float = 5.0) -> dict[int, list[str]]:
+        """直近 window_s 秒に、同じ robot_id を名乗った MAC が 2 つ以上あるもの."""
+        now = self.clock()
+        by_id: dict[int, list[str]] = {}
+        with self.lock:
+            for mac, (rid, _addr, t) in self.hellos.items():
+                if now - t < window_s:
+                    by_id.setdefault(rid, []).append(mac)
+        return {rid: sorted(macs) for rid, macs in by_id.items() if len(macs) > 1}
+
+    def assign_id(self, mac: str, new_id: int) -> bool:
+        """MAC で指定したロボットに新しい robot_id を書き込む（ロボットの再起動後に反映, spec §8）.
+
+        ID が重複していると RobotProxy が 1 つにまとまってしまうので、hello の送信元アドレスへ直接送る。
+        """
+        with self.lock:
+            entry = self.hellos.get(mac)
+        if entry is None:
+            return False
+        _rid, addr, _t = entry
+        self.endpoint.send(m.Claim(session=self.session), addr)
+        return self.endpoint.send(m.SetParam(key="robot_id", value=float(new_id)), addr)
 
     def request_params(self, robot_id: int) -> None:
         self.send(robot_id, m.GetParams())

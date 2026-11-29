@@ -38,6 +38,7 @@ class RobotState:
     params: RobotParams = field(default_factory=RobotParams)
     predict_s: float = 0.0             # 姿勢を何秒先まで予測したか（指令の伝送遅延の補償）
     retiring: bool = False             # バッテリー低下で退避中（モードの制御対象から外す）
+    owned_by_other: bool = False       # 別の operator が制御権を持っている（指令は無視される）
 
     @property
     def state(self) -> str:
@@ -54,7 +55,7 @@ class RobotState:
     @property
     def usable(self) -> bool:
         """制御対象にできるか（接続中・姿勢既知・走行可能状態）."""
-        return (self.connected and self.pose is not None and not self.retiring
+        return (self.connected and self.pose is not None and not self.retiring and not self.owned_by_other
                 and self.state in (m.STATE_IDLE, m.STATE_RUNNING))
 
 
@@ -97,7 +98,7 @@ class WorldModel:
         self._params: dict[int, RobotParams] = {}
         self.listeners: list[Callable[[m.WorldState, float], None]] = []
         self.endpoint = UdpEndpoint("op", net.bind_host, net.operator_vision_port if port is None else port,
-                                    on_message=self._on_message, name="vision-rx")
+                                    on_message=self._on_message, name="vision-rx", auth_key=net.auth_key)
 
     def start(self) -> WorldModel:
         self.endpoint.start()
@@ -164,6 +165,7 @@ class WorldModel:
             if proxy is not None:
                 st.connected = proxy.is_connected(now, self.net.disconnect_timeout_s)
                 st.telemetry = proxy.telemetry
+                st.owned_by_other = bool(proxy.telemetry and proxy.telemetry.owner not in (0, self.fleet.session))
                 if proxy.telemetry:
                     e = proxy.telemetry.enc
                     st.vx, st.wz = wheel_to_body(e.wl, e.wr, params.wheel_radius, params.tread)
