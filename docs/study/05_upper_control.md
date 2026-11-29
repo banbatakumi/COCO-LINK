@@ -102,15 +102,23 @@ $$
 - $L_d$ を小さくすると道に正確に沿うがふらつきやすく、大きくすると滑らかだが内側を回る（**トレードオフ**）
 - 自動車の自動運転やロボットの経路追従で広く使われる、シンプルで頑健な方法
 
+### 人の位置をならす：α-β フィルタ
+
+色の重心として測る人の位置は 1 cm ほど揺れます。揺れた点をそのまま軌跡に入れると、止まっている人の前でも道のりが少しずつ増え、
+ロボットがじわじわ近づいてしまいます。そこで「人は一定の速さで歩く」と仮定して、予測と観測を一定の割合（α, β）で混ぜる
+**α-β フィルタ** でならしてから軌跡に入れています。歩く速さも同時に推定できます。
+
 ## 5.4 安全機能
 
 | 層 | 機能 | 内容 |
 |---|---|---|
 | ロボット | **ウォッチドッグ** | 指令が 300 ms 来なければ自分で止まる |
 | ロボット | **E-STOP** | 非常停止。解除されるまで動かない |
-| PC | **超音波による減速** | 進行方向の超音波距離が 30 cm 以下で減速、8 cm で停止 |
+| PC | **超音波による減速** | 進行方向の超音波距離が 30 cm 以下で減速、8 cm で停止（密な隊形・物資を押すときはモードが距離を縮める） |
 | PC | **ロボット同士の回避** | 5.2 のとおり |
-| PC | **優先度の調停** | **E-STOP ＞ 手動操作 ＞ システム同定 ＞ モード** の順で指令を選ぶ |
+| PC | **人の近くの速度制限** | 人（緑）の外周から 30 cm 以内では、どのモードでも 0.15 m/s 以下 |
+| PC | **バッテリー管理** | 電池が 4.4 V を 5 秒下回ったロボットを隊形から外し、待機場所へ下げる。残りの台数で隊形を組み直す |
+| PC | **優先度の調停** | **E-STOP ＞ 手動操作 ＞ システム同定 ＞ バッテリー退避 ＞ モード** の順で指令を選ぶ |
 
 超音波による減速は、進行方向の距離 $d$ に対して $v \leftarrow v \cdot \mathrm{clip}\left(\frac{d - 0.08}{0.30 - 0.08}, 0, 1\right)$ です。前進中は前、後退中は後ろのセンサを見ます。
 
@@ -141,12 +149,42 @@ $$
     より本格的には、カメラ・エンコーダ・ジャイロの値を、それぞれの誤差の大きさを考慮して最適に混ぜる **カルマンフィルタ（EKF）** を使います。
     今は「カメラを信じて、遅れと欠けだけ補う」簡単な方法にしています。今後の改善候補です。
 
-## 5.7 この章のまとめ
+## 5.7 障害物を避けて目的地へ（経路計画）
+
+クリックした場所へ、障害物（赤）・物資（青）・人（緑）を避けて全台で移動するモードです。
+
+1. フィールドを 2 cm のマス目（**占有格子**）に区切り、障害物を「ロボットの半径 + 余裕」だけ **太らせて** 塗る。
+   こうするとロボットを「点」とみなして道を探せる
+2. **A\*（エースター）探索** で、スタートからゴールまでの最短の道を探す。
+   「ここまでの距離 + ゴールまでの見込み距離」が小さいマスから順に広げていく。見込み距離を本当の距離より大きく見積もらなければ、最短の道が必ず見つかる
+3. マス目の道はカクカクなので、**見通しの利く点まで飛ばして** 折れ点を減らす
+4. その道を Pure Pursuit（5.3）でたどり、最後は極座標フィードバック（5.1）で止まる。人が動くので 1 秒ごとに計画し直す
+
+## 5.8 協調物資運搬
+
+複数台で物資（青）を後ろから押して、目的地まで運ぶモードです。
+
+1. 物資 → 目的地 の向きを求め、物資の **後ろ側に扇形に** 押す位置（席）を並べる。席は物資と一緒に動く
+2. **寄せ**: 物資の前にいるロボットがまっすぐ席に向かうと、物資を逆向きに押してしまう。そこで **物資も障害物とみなして A\* で回り込む**
+3. **押す**: 全台が席に着いたら、席の少し前（物資にめり込む側）を目標にして **Kanayama の追従則**（動く目標に追従する制御則）で一定速度で進む。
+   向きは毎周期計算し直すので、物資が曲がりかけても全体で修正できる
+4. 物資が滑って大きくずれたら寄せからやり直す。目的地に着いたら止まってチャイム
+
+物資に触れているので前の超音波は止める距離を 0 にし（物資に反応して止まるため）、後ろと人の近くの制限は効かせたままにしています。
+
+## 5.9 振付（タイムライン）
+
+「12 秒でハート、24 秒で回転…」のように、**時刻ごとの隊形・LED・ブザーを YAML ファイルに書いて再生する** パフォーマンス用のモードです。
+曲のテンポ（BPM）を書くと時刻を「拍」で指定できます。中身はフォーメーションモードで、時刻が来たらそのパラメータを書き換えているだけです
+（**既存の部品の組み合わせで新しい機能を作る** 例）。
+
+## 5.10 この章のまとめ
 
 - 目標の姿勢へは **極座標フィードバック**（距離・方向・向きのずれから $v, \omega$）
 - フォーメーションは **仮想構造法** で席を作り、**ハンガリアン法** で割り当て（二乗和最小 → 経路が交差しない）
 - 人追従は **軌跡（パンくず）追従** + **道のりの P 制御** + **Pure Pursuit**
-- 安全は **ロボット側（ウォッチドッグ・E-STOP）と PC 側（超音波減速・回避・優先度）の多重構造**
+- 安全は **ロボット側（ウォッチドッグ・E-STOP・故障検出）と PC 側（超音波減速・回避・人の近くの速度制限・バッテリー管理・優先度）の多重構造**
+- 障害物を避けるのは **占有格子 + A\***、物資運搬は **後ろに扇形の席 + 回り込み + Kanayama 追従**、振付は **フォーメーションの時刻切り替え**
 - カメラの遅れは **車輪の回転角（オドメトリ）で外挿** し、時刻合わせ・先読み・カメラ到着での制御で遅れを減らす
 
 ## 対応するコード・文書
@@ -157,7 +195,11 @@ $$
 | 隊形の生成・ハンガリアン法 | [`pc/src/coco_link/control/formation.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/control/formation.py) |
 | 軌跡記録・Pure Pursuit | [`pc/src/coco_link/control/path_follow.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/control/path_follow.py) |
 | 超音波減速・衝突回避 | [`pc/src/coco_link/control/safety.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/control/safety.py) |
-| フォーメーション / 人追従モード | [`pc/src/coco_link/modes/`](https://github.com/banbatakumi/COCO-LINK/tree/main/pc/src/coco_link/modes) |
+| フォーメーション / 人追従 / 経路計画 / 物資運搬 / 振付モード | [`pc/src/coco_link/modes/`](https://github.com/banbatakumi/COCO-LINK/tree/main/pc/src/coco_link/modes) |
+| 占有格子・A\* | [`pc/src/coco_link/control/path_planning.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/control/path_planning.py) |
+| 人の位置のフィルタ（α-β） | [`pc/src/coco_link/control/filters.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/control/filters.py) |
+| バッテリー管理 | [`pc/src/coco_link/fleet/battery_manager.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/fleet/battery_manager.py) |
+| 振付ファイル | [`pc/choreo/`](https://github.com/banbatakumi/COCO-LINK/tree/main/pc/choreo) |
 | 遅延補償・推測航法 | [`pc/src/coco_link/fleet/world_model.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/fleet/world_model.py) |
 | 優先度の調停 | [`pc/src/coco_link/fleet/control_core.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/fleet/control_core.py) |
 | 数式の詳細 | [設計文書: 制御則](../control.md) |

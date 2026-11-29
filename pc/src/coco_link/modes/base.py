@@ -24,6 +24,8 @@ class RobotCommand:
     led: tuple[int, int, int, str] | None = None  # (r, g, b, pattern) 変化したときだけ送られる
     buzzer: str | float | None = None            # メロディ名 or 周波数[Hz]（一度だけ鳴らす）
     safety: bool = True                          # 超音波による速度制限を適用するか
+    us_stop_dist: float | None = None            # 超音波で止まる距離 [m]（None で既定 0.08）
+    us_slow_dist: float | None = None            # 超音波で減速を始める距離 [m]（None で既定 0.30）
 
 
 @dataclass

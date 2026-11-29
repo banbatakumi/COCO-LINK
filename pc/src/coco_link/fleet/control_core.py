@@ -22,11 +22,13 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from ..common.config import NetworkConfig
-from ..control.safety import ultrasonic_speed_limit
+from ..common.config import FieldConfig, NetworkConfig
+from ..common.geometry import Vec2
+from ..control.safety import limited_speed, person_speed_limit
 from ..modes.base import Mode, RobotCommand, Visualization
 from ..modes.registry import discover
 from ..protocol import messages as m
+from .battery_manager import BatteryManager
 from .fleet_manager import FleetManager
 from .world_model import World, WorldModel
 
@@ -90,6 +92,7 @@ class ControlCore:
         self.override: Controller | None = None
         self.estopped = False
         self.safety_enabled = True
+        self.person_zone_enabled = True       # 人の近くでの速度制限 (F9)
         self.snapshot = CoreSnapshot()
         self.event_listeners: list[Callable[[str, dict[str, Any]], None]] = []
         self.tick_listeners: list[Callable[[CoreSnapshot], None]] = []   # 制御周期ごと（ロガー等）
@@ -108,6 +111,12 @@ class ControlCore:
         self.world_model.listeners.append(lambda _ws, _now: self._vision_event.set())
         self.extra_filters: list[Callable[[World, dict[int, RobotCommand]], None]] = []  # 安全フィルタの追加先
         self.supervisors: list[Controller] = []    # モードより優先して一部のロボットを動かすもの（バッテリー管理など）
+        try:
+            docks = [Vec2(float(x), float(y)) for x, y in FieldConfig.load().docks]
+        except (OSError, ValueError, TypeError):
+            docks = []
+        self.battery = BatteryManager(docks=docks)
+        self.supervisors.append(self.battery)
 
     # ------------------------------------------------------------ ライフサイクル
     def start(self, thread: bool = True) -> ControlCore:
@@ -314,7 +323,13 @@ class ControlCore:
             for rid, c in cmds.items():
                 r = world.robots.get(rid)
                 if r is not None and c.safety and c.wheel is None:
-                    c.vx = ultrasonic_speed_limit(c.vx, r.us_front, r.us_rear)
+                    c.vx = limited_speed(c.vx, r.us_front, r.us_rear, c.us_stop_dist, c.us_slow_dist)
+        if self.person_zone_enabled and world.persons:
+            persons = [(Vec2(p.x, p.y), p.r) for p in world.persons]
+            for rid, c in cmds.items():
+                r = world.robots.get(rid)
+                if r is not None and r.pose is not None and c.wheel is None:
+                    c.vx = person_speed_limit(r.pose, c.vx, persons)
         for f in list(self.extra_filters):
             f(world, cmds)
 

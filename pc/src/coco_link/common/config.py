@@ -89,6 +89,7 @@ class FieldConfig:
     aruco_dict: str = "DICT_4X4_50"
     min_blob_area_m2: float = 0.002
     colors: dict[str, ColorRange] = field(default_factory=dict)
+    docks: list[list[float]] = field(default_factory=list)   # 電池が減ったロボットの待機場所 [[x, y], ...]
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> FieldConfig:

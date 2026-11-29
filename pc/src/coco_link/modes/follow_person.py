@@ -5,6 +5,8 @@
   - i 番目: (i-1) 番目のロボットの軌跡を、道のり spacing 後ろで追う
     → 「人が通った道をそのままたどる」ので、障害物を避けた人の後をついて行ける（車列/カルガモ）
   - 速度は「前との道のり誤差」に比例 (P 制御)、超音波で前方が近いと減速
+  - 人の位置（色の重心）は揺れるので α-β フィルタで平滑化してから軌跡に入れる（止まっている人の前で
+    揺れが道のりに積もり、じわじわ近づくのを防ぐ）
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ import math
 from dataclasses import dataclass
 
 from ..common.geometry import Vec2, wrap_angle
+from ..control.filters import AlphaBetaFilter2D
 from ..control.path_follow import Trail, lookahead_point, pure_pursuit
 from .base import Mode, RobotCommand, param
 from .registry import register_mode
@@ -36,10 +39,12 @@ class FollowPersonMode(Mode):
         super().__init__(params)
         self.order: list[int] = []
         self.trails: dict[int | str, Trail] = {}
+        self.person_filter = AlphaBetaFilter2D()
 
     def on_start(self, world) -> None:
         self.order = []
         self.trails = {"person": Trail()}
+        self.person_filter.reset()
 
     def _person(self, world) -> Vec2 | None:
         if not world.persons:
@@ -53,7 +58,8 @@ class FollowPersonMode(Mode):
     def step(self, world, dt):
         p = self.params
         robots = world.usable_robots()
-        person = self._person(world)
+        raw = self._person(world)
+        person = self.person_filter.update(raw, dt) if raw is not None else None
         if person is None:
             self.status = "人（緑）が見つかりません → 停止"
             return {rid: RobotCommand() for rid in robots}

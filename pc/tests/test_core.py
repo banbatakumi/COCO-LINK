@@ -203,3 +203,31 @@ def test_snapshot_is_thread_safe():
     finally:
         core.close()
 
+
+
+def test_battery_manager_retires_low_robot_and_mode_regroups():
+    clock = FakeClock(100.0)
+    core = ControlCore(net(sync_to_vision=False), clock=clock)
+    try:
+        for rid, x in ((1, 1.0), (2, 1.5), (3, 2.0)):
+            p = add_robot(core, rid, pose=(x, 1.0, 0.0))
+            p.telemetry = m.Telemetry(robot_id=rid, state="IDLE", batt_v=5.0)
+        core.world_model.inject(m.WorldState(field=m.FieldSize(3, 2), robots=[
+            m.DetectedRobot(1, 1.0, 1.0, 0.0), m.DetectedRobot(2, 1.5, 1.0, 0.0), m.DetectedRobot(3, 2.0, 1.0, 0.0)]),
+            now=clock.t)
+        core.start_mode("フォーメーション")
+        core.fleet.robots[2].telemetry = m.Telemetry(robot_id=2, state="IDLE", batt_v=4.3)
+        for _ in range(3):
+            for rid in (1, 2, 3):
+                core.fleet.robots[rid].last_rx = clock.t
+            core.world_model.latest_rx = clock.t
+            snap = core.tick()
+            clock.t += 3.0
+        assert 2 in core.battery.retiring and snap.world.robots[2].retiring
+        assert set(core.mode.assignment) == {1, 3}        # 残り 2 台で隊形を組み直した
+        assert snap.commands[2].led == (255, 120, 0, "breath")
+        core.fleet.robots[2].telemetry = m.Telemetry(robot_id=2, state="IDLE", batt_v=5.0)   # 電池交換
+        core.tick()
+        assert 2 not in core.battery.retiring
+    finally:
+        core.close()

@@ -81,3 +81,49 @@ def test_ultrasonic_limit():
 def test_avoid_robot_in_front():
     v, w = avoid_robots(Pose2D(0, 0, 0), 0.3, 0.0, [Vec2(0.2, 0.02)], 0.06)
     assert v < 0.3 and w < 0      # 左前の相手 → 右へ避ける
+
+
+# ---------------------------------------------------------------- PROJECT_REVIEW B11 / O6 / F9 / B10
+def test_prune_does_not_shortcut_a_loop():
+    """軌跡が円を描いて自分の近くに戻ってきても、ループを飛ばさない (B11)."""
+    from coco_link.control.path_follow import Trail
+    tr = Trail(spacing=0.02)
+    for i in range(0, 361, 5):                    # 原点付近から出て一周して戻る円
+        a = math.radians(i)
+        tr.add(Vec2(0.3 * math.sin(a), 0.3 - 0.3 * math.cos(a)))
+    n = len(tr.points)
+    tr.prune_before(Vec2(0.0, 0.0), 0.06)
+    assert len(tr.points) > n * 0.8               # 先頭付近だけ捨て、ループの残りは保つ
+
+
+def test_alpha_beta_filter_smooths_noise_and_tracks_motion():
+    import random
+
+    from coco_link.control.filters import AlphaBetaFilter2D
+    rng = random.Random(0)
+    f = AlphaBetaFilter2D()
+    raw_err, filt_err, vels = [], [], []
+    for k in range(200):
+        truth = Vec2(0.1 * k * 0.05, 1.0)          # 0.1 m/s で歩く
+        z = Vec2(truth.x + rng.gauss(0, 0.01), truth.y + rng.gauss(0, 0.01))
+        est = f.update(z, 0.05)
+        if k > 50:
+            raw_err.append((z - truth).norm())
+            filt_err.append((est - truth).norm())
+            vels.append(f.vel.x)
+    assert sum(filt_err) < 0.8 * sum(raw_err)
+    assert sum(vels) / len(vels) == pytest.approx(0.1, abs=0.02)   # 歩く速さも推定できる
+
+
+def test_person_speed_limit():
+    from coco_link.control.safety import person_speed_limit
+    persons = [(Vec2(1.0, 1.0), 0.15)]
+    assert person_speed_limit(Pose2D(1.3, 1.0, 0), 0.3, persons) == pytest.approx(0.15)
+    assert person_speed_limit(Pose2D(1.3, 1.0, 0), -0.3, persons) == pytest.approx(-0.15)
+    assert person_speed_limit(Pose2D(2.0, 1.0, 0), 0.3, persons) == 0.3
+
+
+def test_command_can_override_ultrasonic_distances():
+    from coco_link.control.safety import limited_speed
+    assert limited_speed(0.2, 0.12, None) < 0.1                       # 既定 (30 cm から減速)
+    assert limited_speed(0.2, 0.12, None, stop_dist=0.03, slow_dist=0.08) == 0.2

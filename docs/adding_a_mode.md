@@ -67,19 +67,18 @@ class SpinMode(Mode):
 - 制御則は `control/` に関数として切り出し、モードは「組み合わせ」に徹する（テストしやすい）。
 - テストは `pc/tests/helpers.py` の `run_closed_loop(engine, mode, seconds)` で、通信抜きのシミュレーション閉ループを高速に回して収束を確認する（`pc/tests/test_modes.py` 参照）。
 
-## 6. 今後追加したいモードの設計指針
+## 6. 実装済みモードと今後の拡張
 
-### 協調物資運搬（Cooperative Transport）
-- ビジョンの `cargo`（青）を対象に、2–3 台が物資を囲む「把持隊形」をとる（物資中心の仮想構造 + `formation.assign_slots`）
-- 物資を目標地点へ押す: 隊形中心を物資位置、向きを目標方向にし、隊形全体を `kanayama_tracking` で目標へ動かす
-- 押している間は `safety=False`（前方超音波が物資を検知して止まってしまうため）
-- 評価: 物資の到達誤差・所要時間・隊形誤差（MCAP ログから算出）
+| モード | ファイル | アルゴリズム |
+|---|---|---|
+| 協調物資運搬 | `modes/cargo_transport.py` | 物資の後ろに扇形スロット → A* で回り込み → `kanayama_tracking` で押す（control.md §7） |
+| 目的地へ移動（経路計画） | `modes/goto.py`, `control/path_planning.py` | 占有格子 + A* + 平滑化 + Pure Pursuit（control.md §6） |
+| 振付（タイムライン） | `modes/choreography.py`, `pc/choreo/*.yaml` | フォーメーションのパラメータを時刻で切り替え（control.md §8） |
 
-### 経路計画走行（Path Planning）
-- `world.obstacles` を占有格子地図にし、A* または RRT* で経路を計画（`control/planning.py` を新設）
-- 経路を時間パラメータ付き軌道にして `kanayama_tracking` で追従
-- 複数台の場合は優先度付き計画（先に計画したロボットの軌道を時空間障害物として扱う）
+今後の拡張:
+- 経路計画の **優先度付き時空間計画**（先に計画したロボットの軌道を時空間障害物として扱う）
+- 物資運搬の評価: 物資の到達誤差・所要時間・隊形誤差（MCAP ログから算出）
+- 振付の音楽同期: 曲の再生開始と `ChoreographyMode.t` を合わせる
 
-### パフォーマンス（ダンス）
-- 時刻 → 隊形中心・形状・LED 色のタイムラインを YAML で定義し、音楽に合わせて再生する
-- `buzzer` でメロディ、`led` で全台同期の色変化
+モードの指令では、超音波の効き始めを `RobotCommand(us_stop_dist=..., us_slow_dist=...)` で上書きできる
+（物資を押すとき・密な隊形のとき）。安全フィルタを完全に外す `safety=False` より、距離を縮める方を優先すること。

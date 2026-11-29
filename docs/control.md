@@ -128,28 +128,99 @@ $$
 
 $L_d$ が小さいと追従は正確だが振動しやすく、大きいと滑らかだが内側を回る（実験で調整する価値のあるパラメータ）。
 
+### 4.4 人の位置の平滑化（α-β フィルタ, `control/filters.py`）
+
+色の重心として測る人の位置は 1 cm 程度揺れる。揺れた点を軌跡に入れると、止まっている人の前でも道のり $L$ が少しずつ増え、
+ロボットがじわじわ近づく。一定速度モデルの α-β フィルタで平滑化してから軌跡に入れる:
+
+$$
+\hat p^- = \hat p + \hat v\,\Delta t,\quad r = z - \hat p^-,\quad \hat p = \hat p^- + \alpha r,\quad \hat v = \hat v + \frac{\beta}{\Delta t} r
+$$
+
+（$\alpha=0.5,\ \beta=0.1$。観測が 0.5 m 以上飛んだら別人とみなして初期化）。一定速度で歩く人に遅れなく追従し、速度も推定できる。
+
+### 4.5 通過済みの点の削除
+
+自分から半径 $L_d/2$ 以内に来た点までを「通過済み」として捨てる。**先頭から順に見て、最初に半径内に入った一続きの点の最後まで**
+とする（軌跡がループして自分の近くに戻ってきても、ループを近道しない）。先頭から道のり 0.5 m より先は探さない。
+
 ## 5. 安全機能（`control/safety.py`, `fleet/control_core.py`）
 
 | 層 | 機能 | 実装 |
 |---|---|---|
 | ESP32 | ウォッチドッグ（300 ms 指令途絶で停止） | firmware_spec §4 |
 | ESP32 | E-STOP（ラッチ） | firmware_spec §4 |
-| PC | 超音波減速: 進行方向の距離 $d$ に対し $v \leftarrow v\cdot\operatorname{clip}\left(\frac{d-0.08}{0.30-0.08},0,1\right)$ | `ultrasonic_speed_limit` |
+| PC | 超音波減速: 進行方向の距離 $d$ に対し $v \leftarrow v\cdot\operatorname{clip}\left(\frac{d-d_{stop}}{d_{slow}-d_{stop}},0,1\right)$（既定 $d_{stop}=0.08,\ d_{slow}=0.30$。モードが `RobotCommand.us_stop_dist / us_slow_dist` で上書きできる） | `ultrasonic_speed_limit`, `limited_speed` |
 | PC | ロボット間回避 | `avoid_robots` |
-| PC | 優先度調停: E-STOP > 手動 > 同定 > モード | `ControlCore.tick` |
+| PC | 人の近くの速度制限: 人の外周から 0.30 m 以内では $\lvert v\rvert \le 0.15$ m/s（全モード共通, ツールバーで切替） | `person_speed_limit` |
+| PC | バッテリー管理: 4.4 V を 5 s 下回ったロボットを隊形から外し、ドック（`field.yaml` の `docks`）へ退避。4.7 V 超で復帰 | `fleet/battery_manager.py` |
+| PC | 優先度調停: E-STOP > 手動 > 同定 > バッテリー退避 > モード | `ControlCore.tick` |
 
-## 6. 姿勢推定（`fleet/world_model.py`）
+**密な隊形での超音波**: フォーメーションでは隣との隙間 $g = \text{spacing} - 2r_{body}$ に合わせて
+$d_{slow} = \operatorname{clip}(g, 0.06, 0.30)$、$d_{stop} = \min(0.08, d_{slow}/2)$、回避の影響範囲も $\operatorname{clip}(g, 0.05, 0.25)$ に縮める。
+既定のままだと、間隔 0.25 m の隊形で隣のロボットに反応して減速し続け、8 台の格子・円が完成しなかった（間隔 0.2 m では 30 s 経っても未完成）。
+なお円形で間隔が直径の 2 倍未満だと、内側に入り込んだロボットが外へ出られなくなることがある（幾何的な詰まり）。
+
+**フォーメーションの補足**: スロット群の外接矩形（回転中は外接円）がフィールドに収まるように中心をずらす。
+到着判定は 3 cm で到着、到着済みは 5 cm を超えるまで到着のまま（ヒステリシス。判定と LED のチャタリング防止）。
+
+## 6. 経路計画（`control/path_planning.py`, `modes/goto.py`）
+
+1. **占有格子**: フィールドを 2 cm のマスに区切り、障害物（赤）・物資（青）・人（緑）の円を「ロボット半径 + 余裕」だけ太らせて塗る。
+   太らせておけばロボットを点として扱える（コンフィギュレーション空間）。壁もロボット半径だけ塗る
+2. **A\***: 8 近傍、コスト = 移動距離、ヒューリスティック = オクタイル距離 $h = (\Delta x + \Delta y) + (\sqrt2 - 2)\min(\Delta x, \Delta y)$
+   （8 近傍での最短距離なので許容的 → 最短経路が保証される）。斜め移動で角をすり抜けない
+3. **平滑化**: 見通しの利く（線分上に塞がったマスがない）点まで飛ばして折れ点を減らす
+4. **追従**: 折れ線を Pure Pursuit（4.3）でたどり、目的地の 15 cm 手前から極座標フィードバック（2.1）で止まる。
+   1 s ごと・経路から 15 cm 外れたとき・目的地が変わったときに計画し直す（人や障害物が動くため）
+
+「目的地へ移動」モードは、クリックした目的地のまわりに格子状の到着位置を作ってハンガリアン法で割り当て、全台がそれぞれ計画した経路で向かう。
+ロボット同士は `avoid_robots` で譲り合う（優先度付き時空間計画は今後の課題）。
+
+## 7. 協調物資運搬（`modes/cargo_transport.py`）
+
+1. 物資 $c$ → 目的地 $g$ の向き $u = (g - c)/\lVert g - c\rVert$。物資の後ろ側、距離 $R = r_{cargo} + r_{body} + d_{standoff}$ の円弧上に
+   押す位置（スロット）を扇形に並べる（隣どうしの弦が直径 + 1 cm 以上）。スロットの向きはすべて $u$
+2. **寄せ**: 物資も障害物に含めた A\* 経路でスロットへ回り込む（物資の前にいるロボットがまっすぐ向かうと逆向きに押すため）
+3. **押す**: 全台がスロットに着いたら（4 cm・15° 以内）、スロットを 2 cm 前にずらした参照姿勢を
+   Kanayama の追従則（2.2）で $v_r$ = 押す速さ、$\omega_r = 0$ として追う。スロットは物資と一緒に動き、向き $u$ も毎周期計算し直すので、
+   物資が曲がりかけても全体で向きを直しながら押せる。前方超音波は物資に反応するので止めない
+4. どれかが 10 cm・40° 以上ずれたら寄せに戻る。物資が目的地から `goal_tol` 以内に入ったら停止してチャイム
+
+## 8. 振付（`modes/choreography.py`, `pc/choreo/*.yaml`）
+
+時刻 $t$（`bpm` を書くと拍）ごとのキーフレームに、隊形・間隔・中心・向き・回転速度・LED・ブザーを書く。
+書かなかった項目は前のキーフレームのまま。内部ではフォーメーションモード（3 章）を 1 つ持ち、時刻が来たらそのパラメータを書き換えるだけ
+（割り当て・回避・到着判定は 3 章そのもの）。時刻は制御周期の $\Delta t$ の積算（テンポ倍率を掛ける）。
+
+```yaml
+bpm: 120          # 省略すると t は秒
+loop: true
+steps:
+  - {t: 0,  shape: circle, spacing: 0.30, center: [1.5, 1.0], led: [0, 120, 255, breath]}
+  - {t: 16, shape: heart, buzzer: chime}
+  - {t: 32}       # 最後の t が全体の長さ
+```
+
+## 9. 姿勢推定（`fleet/world_model.py`）
 
 ビジョンは約 50–100 ms 遅れて届く。遅延 $\tau$ の間にロボットは $v\tau$ 進んでいるので、
-エンコーダから求めた $(v,\omega)$ で観測時刻から現在まで円弧積分して補償する。
+**観測時刻から現在までの車輪の累積回転角の差分** $\Delta\theta_L, \Delta\theta_R$ を小区間ごとに円弧積分して補償する
+（$\Delta s = r(\Delta\theta_L + \Delta\theta_R)/2,\ \Delta\phi = r(\Delta\theta_R - \Delta\theta_L)/b$）。
+最新の速度が一定と仮定した外挿より、加減速・旋回の途中で正確（1 m/s² の加速中の 1 s 外挿で誤差 0.5 m → 1 mm）。
+テレメトリの時刻（ロボット時計）は、ping/pong の往復のうち RTT 最小の回から推定した時計のずれ
+$\delta = t_{robot} - (t_{send} + t_{recv})/2$ で operator の時刻に直す。
+さらに指令がロボットに届いて効くまでの $\mathrm{RTT}/2 + 5$ ms（上限 0.1 s）だけ先を予測する。
 ビジョンが 0.5 s 以内途切れた場合も同じ方法で推測航法し、それ以上は「姿勢不明」として制御対象から外す。
 
 発展課題: カルマンフィルタ（EKF）でビジョン・エンコーダ・ジャイロを融合すると、ノイズと遅延に一層強くなる。
 
-## 7. 参考文献
+## 10. 参考文献
 
 1. R. Siegwart, I. Nourbakhsh, D. Scaramuzza, *Introduction to Autonomous Mobile Robots*, 2nd ed., MIT Press, 2011.
 2. Y. Kanayama et al., "A stable tracking control method for an autonomous mobile robot," ICRA, 1990.
 3. R. C. Coulter, "Implementation of the Pure Pursuit Path Tracking Algorithm," CMU-RI-TR-92-01, 1992.
 4. H. W. Kuhn, "The Hungarian method for the assignment problem," 1955.
 5. M. A. Lewis, K.-H. Tan, "High precision formation control of mobile robots using virtual structures," 1997.
+6. P. E. Hart, N. J. Nilsson, B. Raphael, "A Formal Basis for the Heuristic Determination of Minimum Cost Paths," 1968.
+7. P. R. Kalata, "The Tracking Index: A Generalized Parameter for α-β and α-β-γ Target Trackers," 1984.
