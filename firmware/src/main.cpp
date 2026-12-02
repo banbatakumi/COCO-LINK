@@ -874,10 +874,20 @@ void handleSerialLine(String line) {
     }
   } else if (line == "show") {
     printParams();
+  } else if (line == "enc") {
+    // 配線・換算レンジ確認用。ADC電圧は制御ループとは別に読み直した値。
+    const uint8_t pins[2] = {config::PIN_ENC_LEFT, config::PIN_ENC_RIGHT};
+    const char* names[2] = {"L", "R"};
+    for (size_t i = 0; i < 2; ++i) {
+      Serial.printf("enc_%s mv=%u raw=%d count=%ld theta=%.4f omega=%.3f fault=%d\n", names[i],
+                    analogReadMilliVolts(pins[i]), encoders[i].prev_raw,
+                    static_cast<long>(encoders[i].count), encoders[i].theta, encoders[i].omega,
+                    encoders[i].fault ? 1 : 0);
+    }
   } else if (line == "reboot") {
     ESP.restart();
   } else if (!line.isEmpty()) {
-    Serial.println("コマンド: wifi, ip, host, id, param, show, reboot");
+    Serial.println("コマンド: wifi, ip, host, id, param, show, enc, reboot");
   }
 }
 

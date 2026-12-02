@@ -35,7 +35,7 @@ python tools/setup_robot.py --show            # 現在の設定を確認
 wifi <SSID> <PASSWORD>
 ```
 
-必要に応じて `ip <IPv4> [gateway] [mask]` / `ip dhcp`（既定 DHCP）、`host <IPv4>`（既定 `255.255.255.255`）、`id <0..29>`、`param <key> <value>`、`show`、`reboot` を使う。
+必要に応じて `ip <IPv4> [gateway] [mask]` / `ip dhcp`（既定 DHCP）、`host <IPv4>`（既定 `255.255.255.255`）、`id <0..29>`、`param <key> <value>`、`show`、`enc`（エンコーダのADC電圧・角度・速度の診断表示）、`reboot` を使う。
 
 Wi-Fi には繋がるのに IP が取れない（シリアルに「DHCPでIPを取得できません」と出る）ときは、ルータの DHCP の空きが無い可能性が高い。
 ルータの DHCP 範囲外で未使用のアドレスを `ip 192.168.11.200` のように固定する（台ごとに別の値にする）。

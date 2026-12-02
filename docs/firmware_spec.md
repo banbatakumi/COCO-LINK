@@ -228,6 +228,7 @@ u     = clamp(u, -1, 1)
 | `host <ip>` | operator_host 設定 |
 | `param <key> <value>` | パラメータ設定 |
 | `show` | 全設定と状態表示 |
+| `enc` | エンコーダ診断（ADC電圧 mV・raw・count・θ・ω・fault を左右1行ずつ表示） |
 | `reboot` | 再起動 |
 
 Wi-Fi パスワードはシリアルから入力し、`show` の出力にも表示しない。
