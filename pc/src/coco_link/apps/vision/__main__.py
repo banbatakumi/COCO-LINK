@@ -26,6 +26,8 @@ def parse_args(argv=None):
     src.add_argument("--synthetic", action="store_true", help="合成映像（既定）")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
+    ap.add_argument("--exposure", type=float,
+                    help="露光を固定する（自動露光を切る）。値はバックエンド依存: Windows は -7 ≈ 8 ms、Linux は 80 = 8 ms")
     ap.add_argument("--operator-host", help="operator の IP（既定は config/network.yaml）")
     ap.add_argument("--no-send", action="store_true", help="operator へ送らない")
     ap.add_argument("--quit-after", type=float, help="指定秒数後に終了（テスト用）")
@@ -36,7 +38,7 @@ def parse_args(argv=None):
 def make_source(args):
     from ...vision import sources
     if args.camera is not None:
-        return sources.CameraSource(args.camera, args.width, args.height)
+        return sources.CameraSource(args.camera, args.width, args.height, args.exposure)
     if args.video:
         return sources.VideoSource(args.video)
     return sources.SyntheticSource()

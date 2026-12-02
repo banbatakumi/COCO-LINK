@@ -22,6 +22,16 @@ class ArucoTracker:
         self.dictionary = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dict_name))
         params = cv2.aruco.DetectorParameters()
         params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX   # サブピクセル精度
+        # 走行中のモーションブラー対策（docs/vision.md §4.1）。合成画像で 4 px ブラー時の検出率 58% → 92%、
+        # 誤 ID は増えない。処理時間は 1280×900 で約 2 ms → 5 ms。
+        #   - 二値化の窓サイズを細かく多段に試す（ぼけて輪郭が薄いマーカーも、どれかの窓で四角形として取れる）
+        #   - セル中心だけを見てビットを読む（ぼけたセル境界を無視）・1 セルあたりの画素数を増やす
+        # errorCorrectionRate は上げない（ブラー耐性は上がるが、別 ID と読み違える誤検出が出る）
+        params.adaptiveThreshWinSizeMin = 3
+        params.adaptiveThreshWinSizeMax = 53
+        params.adaptiveThreshWinSizeStep = 4
+        params.perspectiveRemoveIgnoredMarginPerCell = 0.3
+        params.perspectiveRemovePixelPerCell = 8
         self.detector = cv2.aruco.ArucoDetector(self.dictionary, params)
 
     def detect(self, gray: np.ndarray) -> dict[int, np.ndarray]:

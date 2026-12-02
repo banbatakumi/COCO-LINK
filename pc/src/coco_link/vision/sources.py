@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import time
 
@@ -11,12 +12,35 @@ import numpy as np
 from ..common.geometry import Pose2D
 from .synthetic import SyntheticScene, render
 
+log = logging.getLogger(__name__)
+
 
 class CameraSource:
-    def __init__(self, index: int = 0, width: int = 1280, height: int = 720):
+    """USB カメラ.
+
+    走行中のロボットを見失う主因はモーションブラー（docs/vision.md §4.1）。
+    - MJPG: 多くの USB カメラは非圧縮 (YUYV) だと 720p で 10 fps 程度に落ち、露光が長くなる
+    - バッファ 1 枚: 古いフレームが溜まって遅延が増えるのを防ぐ（対応するバックエンドのみ）
+    - exposure: 指定すると自動露光を切って固定する。値の意味はバックエンド依存
+      （Windows DirectShow/MSMF: 2 の指数で秒, 例 -7 ≈ 8 ms / Linux V4L2: 100 µs 単位, 例 80 = 8 ms）。
+      macOS (AVFoundation) は多くのカメラで効かないので、カメラ側のアプリ等で設定する
+    """
+
+    def __init__(self, index: int = 0, width: int = 1280, height: int = 720, exposure: float | None = None):
         self.cap = cv2.VideoCapture(index)
+        self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if exposure is not None:
+            backend = self.cap.getBackendName() if self.cap.isOpened() else ""
+            # 手動露光を表す値もバックエンドで異なる（V4L2: 1, DirectShow/MSMF: 0.25）
+            self.cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 1 if backend == "V4L2" else 0.25)
+            if not self.cap.set(cv2.CAP_PROP_EXPOSURE, exposure):
+                log.warning("camera %d (%s): 露光の設定に失敗（このバックエンドでは非対応の可能性）", index, backend)
+        log.info("camera %d: %.0fx%.0f %.1f fps exposure=%s", index, self.cap.get(cv2.CAP_PROP_FRAME_WIDTH),
+                 self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT), self.cap.get(cv2.CAP_PROP_FPS),
+                 self.cap.get(cv2.CAP_PROP_EXPOSURE))
         self.name = f"camera {index}"
 
     def read(self) -> tuple[bool, np.ndarray | None, float]:

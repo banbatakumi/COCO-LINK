@@ -114,7 +114,12 @@ def test_world_model_extrapolates_latency():
         t[0] = 100.3      # ビジョンが途絶 → 推測航法
         st = wm.snapshot().robots[1]
         assert st.pose_source == "odom" and st.pose.x == pytest.approx(1.0 + 0.2 * 0.4, abs=1e-6)
-        t[0] = 101.0      # 長く途絶 → 不明
+        # 途絶中に止まったら、止まった位置に留まる（最後の観測から現在速度で一括外挿しない）
+        proxy.telemetry = m.Telemetry(robot_id=1, state="RUNNING", enc=m.Encoders(wl=0.0, wr=0.0))
+        t[0] = 100.8
+        st = wm.snapshot().robots[1]
+        assert st.pose_source == "odom" and st.pose.x == pytest.approx(1.0 + 0.2 * 0.4, abs=1e-6)
+        t[0] = 101.0      # 長く途絶 (> 1 s) → 不明
         assert wm.snapshot().robots[1].pose is None
     finally:
         fleet.close()

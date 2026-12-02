@@ -33,6 +33,35 @@ def test_robot_poses(field_cfg, tilt):
         assert abs(wrap_angle(r.th - truth.th)) < math.radians(3)
 
 
+
+def _motion_blur(img: np.ndarray, length: int, angle: float) -> np.ndarray:
+    """露光中にロボットが length [px] 動いたときのモーションブラー."""
+    import cv2
+    k = np.zeros((length + 1, length + 1), np.float32)
+    c, dx, dy = length / 2, math.cos(angle) * length / 2, math.sin(angle) * length / 2
+    cv2.line(k, (round(c - dx), round(c - dy)), (round(c + dx), round(c + dy)), 1, 1)
+    return cv2.filter2D(img, -1, k / k.sum())
+
+
+def test_robot_detection_with_motion_blur(field_cfg):
+    """走行中のブラー（4 px ≒ 0.3 m/s × 露光 33 ms）でも大半のフレームで見失わず、別 ID と読み違えない."""
+    import cv2
+
+    from coco_link.vision.aruco_tracker import ArucoTracker
+    rng = np.random.default_rng(1)
+    tracker = ArucoTracker(field_cfg.aruco_dict)
+    hit = total = 0
+    for _ in range(15):
+        th = rng.uniform(-math.pi, math.pi)
+        robots = {i: Pose2D(0.5 + 0.5 * i, 1.0, th) for i in range(1, 5)}
+        img, _ = render(SyntheticScene(field_cfg=field_cfg, robots=robots, tilt=0.04, px_per_m=390), rng)
+        img = _motion_blur(img, 4, rng.uniform(0, math.pi))
+        ids = set(tracker.detect(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)))
+        assert ids <= set(robots) | set(field_cfg.corner_marker_ids)
+        hit += len(ids & set(robots))
+        total += len(robots)
+    assert hit / total >= 0.8
+
 def test_color_objects(field_cfg):
     img, _ = render(SyntheticScene(field_cfg=field_cfg, robots=ROBOTS, objects=OBJECTS, tilt=0.03))
     ws = VisionPipeline(field_cfg, marker_height=0.0).process(img).world
