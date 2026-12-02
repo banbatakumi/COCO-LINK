@@ -10,6 +10,7 @@
 | **PySide6**（Qt） | 画面（GUI）を作る部品集 | Mac と Windows の両方で同じ見た目で動く |
 | **OpenCV** | 画像処理ライブラリ | ArUco マーカー検出・ホモグラフィ・色処理が入っている |
 | **ESP32** | ロボットのマイコン | Wi-Fi 内蔵、安価、2 系統の I2C など周辺機能が豊富 |
+| **PlatformIO + Arduino** | XIAO ESP32-C3 の開発環境 | `firmware/` でビルドし、Wi-Fi・モータ・センサを動かす |
 | **UDP + JSON** | 通信の方式とデータの書き方 | 速い・軽い・人間が読める（7.3） |
 | **ROS は使わない** | ロボット用の定番ミドルウェア | プロジェクトの要件として使わない。代わりに通信の決まり（プロトコル）を自分たちで設計した |
 
@@ -70,6 +71,7 @@ flowchart LR
 ```
 
 - シミュレータの仮想ロボットは、ファームウェアの仕様書どおりに動く **Python 版のファームウェア（参照実装）** で動いている
+- 実機用ファームウェアは `firmware/` にあり、プロトコル v1 の UDP/JSON と 100 Hz の車輪制御を実装している。センサや受入試験が未完了の箇所は仕様書に明記する
 - だから **操作GUIは相手が実機かシミュレータか区別しない**。シミュレータで動いたものは実機でも動く
 - ファームウェアを作る人は、迷ったらこの Python 版と同じ動きにすればよい（仕様書 + 動く手本）
 
@@ -125,6 +127,7 @@ COCO-LINK では機能ごとにブランチを分け（`feature/sysid` など）
 | 内容 | 場所 |
 |---|---|
 | メッセージの定義 | [`pc/src/coco_link/protocol/messages.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/protocol/messages.py) |
+| XIAO ESP32-C3 のファームウェア | [`firmware/`](https://github.com/banbatakumi/COCO-LINK/tree/main/firmware) |
 | 通信の決まり | [設計文書: 通信プロトコル](../protocol.md) |
 | モードの追加方法 | [設計文書: モードの追加](../adding_a_mode.md) |
 | テスト | [`pc/tests/`](https://github.com/banbatakumi/COCO-LINK/tree/main/pc/tests) |

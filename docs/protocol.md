@@ -104,7 +104,7 @@ Robot                                     Operator
 | `robot_id` | int | |
 | `state` | string | `BOOT` / `IDLE` / `RUNNING` / `ESTOP` / `LOW_BATT` / `FAULT` |
 | `faults` | string 配列 | 例 `["imu","enc_l"]`。異常がなければ空 |
-| `batt_v` | float [V] | 分圧抵抗から換算した電池電圧 |
+| `batt_v` | float [V] | 分圧抵抗から換算した電池電圧。未搭載・未計測の場合は `0.0` |
 | `us_front_m`, `us_rear_m` | float [m] または `null` | 超音波距離。エコーなし（範囲外）は `null` |
 | `imu` | `{ax,ay,az}` [m/s²], `{gx,gy,gz}` [rad/s] | ロボット座標系。ジャイロバイアス未補正の生値 |
 | `enc` | `{left_rad, right_rad, wl, wr}` | 車輪の累積回転角 [rad]（AS5600 の 12bit 角を unwrap）と推定角速度 [rad/s] |

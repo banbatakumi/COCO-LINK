@@ -1,29 +1,45 @@
-# firmware/ — ESP32 ファームウェア（未着手）
+# firmware/ — XIAO ESP32-C3 ファームウェア
 
-ロボット（ESP32）のファームウェアをここに PlatformIO プロジェクトとして作る予定。
+COCO-LINK のプロトコル v1 を実装した PlatformIO + Arduino ファームウェア。
+対象ボードは Seeed Studio XIAO ESP32-C3。制御周期は100 Hz、通信は UDP + JSON。
 
 - 仕様: [../docs/firmware_spec.md](../docs/firmware_spec.md)
 - 通信: [../docs/protocol.md](../docs/protocol.md)
 - 参照実装（Python, 状態機械・制御則の正解）: [../pc/src/coco_link/robot/firmware_model.py](../pc/src/coco_link/robot/firmware_model.py)
 - 開発ガイド（Claude Code 向け）: [CLAUDE.md](CLAUDE.md)
 
-## 予定している構成
+## ビルドと書き込み
 
-```
-firmware/
-├── platformio.ini       ボード設定（ESP32 の型番が決まったら）, lib_deps = ArduinoJson
-├── include/config.h     ピン定義・定数（firmware_spec §1.3）
-└── src/                 main.cpp と各モジュール（firmware_spec §2.2）
-```
-
-## 作り始めるとき
+PlatformIO Core をインストールし、`firmware/` で実行する。
 
 ```bash
-cd firmware
-pio project init --board esp32dev --project-option "framework=arduino"
-pio pkg install --library "bblanchon/ArduinoJson@^7"
+pio run
+pio run --target upload
+pio device monitor --baud 115200
 ```
 
-ブランチは `firmware/<内容>`、コミットは `feat(firmware): ...`（docs/git_workflow.md）。
-作ったら `.github/workflows/ci.yml` にビルドジョブを追加する。
-完成したら firmware_spec.md §10 の受入試験チェックリストをすべて確認し、操作GUIのシステム同定が完走することを確かめる。
+初回起動後、シリアルモニタで Wi-Fi 資格情報を NVS に保存する。値をソースコードやリポジトリに書かない。
+
+```bash
+wifi <SSID> <PASSWORD>
+```
+
+必要に応じて `ip <IPv4> [gateway] [mask]` / `ip dhcp`（既定 DHCP）、`host <IPv4>`（既定 `255.255.255.255`）、`id <0..29>`、`param <key> <value>`、`show`、`reboot` を使う。
+
+Wi-Fi には繋がるのに IP が取れない（シリアルに「DHCPでIPを取得できません」と出る）ときは、ルータの DHCP の空きが無い可能性が高い。
+ルータの DHCP 範囲外で未使用のアドレスを `ip 192.168.11.200` のように固定する（台ごとに別の値にする）。
+シリアルモニタの行末は LF または CRLF にする。
+
+## この基板の実装範囲
+
+- D0: パッシブブザー
+- D1/D2: AS5600 のアナログ OUT（既定レンジは電源の10〜90%として角度換算）
+- D4/D5: MPU6050 の I2C SDA/SCL
+- D7/D8・D9/D10: 左右Hブリッジの各2入力。正負に応じ片側へPWM、反対側はLOW
+- 未配線の超音波・LED・電池電圧入力は実装しない。距離は `null`、未計測の `batt_v` は `0.0` とし、未搭載を `faults` には含めない
+
+モータドライバは2入力Hブリッジを前提とし、別の `STBY` / `EN` 端子は有効状態へ固定する。
+ESP32 GPIO に5 Vを入力せず、ドライバとXIAOのGNDを共通にする。
+XIAO ESP32-C3 の D8(GPIO8) と D9(GPIO9) は起動ストラップピンで、D9 は BOOT ボタンと共用。
+モータドライバがリセット中にこれらを不適切なレベルへ引かないことを確認する。ブートに失敗する場合は配線を変更する。
+モータ出力は無負荷で検証してから車輪を接地し、E-STOP とウォッチドッグを確認すること。
