@@ -314,12 +314,14 @@ k=\min\left(1,\frac{v_{\max}}{|v|},\frac{\omega_{\max}}{|\omega|}\right),\qquad
 (v,\omega)\leftarrow(kv,k\omega)
 $$
 
-**到着後の向き合わせ**（$\rho<$ 3 cm のとき）
+**到着後の向き合わせ**（$\rho<$ 3 cm で開始し、$\rho>$ 8 cm になるまで継続するヒステリシス付き）
 
 $$
-v=0,\qquad
-\omega=\operatorname{clip}\left(k_{\mathrm{heading}}\,\operatorname{wrap}(\theta^*-\theta),\ -\omega_{\max},\ \omega_{\max}\right)
+v=\operatorname{clip}\left(k_\rho\,(\Delta x\cos\theta+\Delta y\sin\theta),\ -v_{\max},\ v_{\max}\right),\qquad
+\omega=\operatorname{clip}\left(k_{\mathrm{heading}}\,\operatorname{wrap}(\theta^*-\theta),\ -\omega_{\mathrm{align}},\ \omega_{\mathrm{align}}\right)
 $$
+
+$\omega_{\mathrm{align}}=\min(\omega_{\max}, 1.5)$ rad/s。$v$ は前後方向の位置誤差だけを戻す（$\rho<$ 3 cm なら 0）。
 
 ```mermaid
 flowchart LR

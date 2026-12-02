@@ -56,7 +56,9 @@ $k_\rho>0,\ k_\beta<0,\ k_\alpha-k_\rho>0$ のとき目標姿勢は局所漸近�
 - $|\alpha|>\pi/2$ なら後退で近づく（無駄な U ターンをしない）
 - $v$ に $\cos^2\alpha$ を掛け、目標方向を向くまで前進を抑える
 - $(v,\omega)$ を同じ比率で飽和させ、曲率を保つ（`saturate`）
-- 距離 3 cm 以内に入ったらその場旋回で向きだけ合わせる
+- 距離 3 cm（`pos_tol`）以内に入ったら向き合わせモード: $\omega$ は最大 1.5 rad/s（`w_align_max`）、$v$ は前後方向の誤差だけ戻す。
+  `ArrivalLatch` で一度入ったら 8 cm（`hold_tol`）を超えるまで向き合わせを続ける（ヒステリシス）。
+  実機ではその場旋回中もマーカ位置が動くため、これが無いと到着と離脱を繰り返す
 
 ### 2.2 Kanayama 軌道追従（`kanayama_tracking`）
 
@@ -181,7 +183,7 @@ $$
 ### 6.3 走行制御
 
 各ロボットは §2.1 の `go_to_pose` で自分のスロットへ向かい、§3.3 の `avoid_robots` で
-近接する他ロボットを避ける。到着判定は位置 3 cm・向き 8°（`GoToPoseGains`）。
+近接する他ロボットを避ける。到着判定は位置 3 cm・向き 8°、保持 8 cm（`GoToPoseGains`, `ArrivalLatch`）。
 
 ## 7. 協調物資運搬（`modes/cooperative_transport.py`, `control/transport.py`）
 

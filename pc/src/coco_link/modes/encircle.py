@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from ..common.geometry import Vec2
 from ..control.encircle import collect_targets, encircle_slots, nearest_target, ring_radius, track_target
 from ..control.formation import assign_slots
-from ..control.pose_tracking import GoToPoseGains, go_to_pose
+from ..control.pose_tracking import ArrivalLatch, GoToPoseGains, go_to_pose
 from ..control.safety import avoid_robots
 from .base import Mode, RobotCommand, param
 from .registry import register_mode
@@ -53,9 +53,11 @@ class EncircleMode(Mode):
         self._just_selected = False
         self._nav_targets: dict[int, Vec2] = {}
         self._nav_speeds: dict[int, float] = {}
+        self._latch = ArrivalLatch()
 
     def on_start(self, world) -> None:
         self.assignment = {}
+        self._latch.reset()
         self.nav.reset()
         self._ids = ()
         self.target_kind = None
@@ -135,7 +137,8 @@ class EncircleMode(Mode):
             v_max = min(p.max_speed, r.params.max_speed)
             self._nav_targets[rid] = target.pos
             self._nav_speeds[rid] = v_max
-            v, w, ok = go_to_pose(r.pose, target, v_max, 3.0, gains)
+            holding = self._latch.update(rid, r.pose.distance_to(target), gains)
+            v, w, ok = go_to_pose(r.pose, target, v_max, 3.0, gains, holding)
             others = [o.pose.pos for oid, o in robots.items() if oid != rid]
             v, w = avoid_robots(r.pose, v, w, others, r.params.body_radius)
             arrived += ok

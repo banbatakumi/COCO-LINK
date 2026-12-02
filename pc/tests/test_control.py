@@ -5,7 +5,13 @@ import pytest
 from coco_link.common.geometry import Pose2D, Vec2
 from coco_link.control.formation import SHAPES, assign_slots, formation_offsets, slot_poses
 from coco_link.control.path_follow import Trail, lookahead_point, pure_pursuit
-from coco_link.control.pose_tracking import go_to_pose, kanayama_tracking, saturate
+from coco_link.control.pose_tracking import (
+    ArrivalLatch,
+    GoToPoseGains,
+    go_to_pose,
+    kanayama_tracking,
+    saturate,
+)
 from coco_link.control.safety import avoid_robots, ultrasonic_speed_limit
 from coco_link.robot.kinematics import integrate_unicycle
 
@@ -81,3 +87,23 @@ def test_ultrasonic_limit():
 def test_avoid_robot_in_front():
     v, w = avoid_robots(Pose2D(0, 0, 0), 0.3, 0.0, [Vec2(0.2, 0.02)], 0.06)
     assert v < 0.3 and w < 0      # 左前の相手 → 右へ避ける
+
+
+def test_arrival_latch_hysteresis():
+    g = GoToPoseGains(pos_tol=0.03, hold_tol=0.08)
+    latch = ArrivalLatch()
+    assert not latch.update(1, 0.05, g)      # まだ到着していない
+    assert latch.update(1, 0.02, g)          # 到着
+    assert latch.update(1, 0.07, g)          # 旋回で少しずれても保持
+    assert not latch.update(1, 0.09, g)      # hold_tol を超えたら解除
+
+
+def test_go_to_pose_holding_aligns_heading_without_leaving():
+    g = GoToPoseGains()
+    pose = Pose2D(0.05, 0.0, 0.0)            # 目標の 5 cm 前、向きは 90° ずれ
+    target = Pose2D(0.0, 0.0, math.pi / 2)
+    v, w, _ = go_to_pose(pose, target, 0.3, 3.0, g, holding=True)
+    assert w == pytest.approx(g.w_align_max)  # 向き合わせは遅い旋回
+    assert v < 0                              # 前後方向の誤差だけ戻す
+    _, _, ok = go_to_pose(Pose2D(0.05, 0.0, math.pi / 2), target, 0.3, 3.0, g, holding=True)
+    assert ok                                 # 保持中は向きが合えば到着扱い

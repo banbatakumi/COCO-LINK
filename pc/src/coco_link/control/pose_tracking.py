@@ -15,8 +15,31 @@ class GoToPoseGains:
     k_beta: float = -0.8      # 最終姿勢への旋回ゲイン (負)
     k_heading: float = 3.0    # 到着後の向き合わせゲイン
     pos_tol: float = 0.03     # 到着判定 [m]
+    hold_tol: float = 0.08    # 一度到着したら、この距離を超えるまで向き合わせモードを続ける [m]（ヒステリシス）
     th_tol: float = math.radians(8)
+    w_align_max: float = 1.5  # 到着後の向き合わせの旋回速度上限 [rad/s]
     allow_reverse: bool = True
+
+
+class ArrivalLatch:
+    """到着判定のヒステリシス. pos_tol 以内に入ったら「保持中」とし、hold_tol を超えるまで保持する.
+
+    その場旋回でも機体の基準点（マーカ）は少し動くため、到着判定が 1 段だけだと
+    「到着 → 向き合わせ旋回で pos_tol の外へ → 位置制御で戻る → また旋回」を繰り返す。
+    """
+
+    def __init__(self) -> None:
+        self._holding: set[int] = set()
+
+    def reset(self) -> None:
+        self._holding.clear()
+
+    def update(self, rid: int, rho: float, g: GoToPoseGains) -> bool:
+        if rho < g.pos_tol:
+            self._holding.add(rid)
+        elif rho > g.hold_tol:
+            self._holding.discard(rid)
+        return rid in self._holding
 
 
 def saturate(v: float, w: float, v_max: float, w_max: float) -> tuple[float, float]:
@@ -30,22 +53,30 @@ def saturate(v: float, w: float, v_max: float, w_max: float) -> tuple[float, flo
 
 
 def go_to_pose(pose: Pose2D, target: Pose2D, v_max: float, w_max: float,
-               g: GoToPoseGains | None = None) -> tuple[float, float, bool]:
+               g: GoToPoseGains | None = None, holding: bool = False) -> tuple[float, float, bool]:
     """極座標フィードバック (Astolfi 型) による姿勢安定化. 戻り値 (v, ω, 到着したか).
 
     ρ: 目標までの距離, α: ロボット前方から見た目標方向, β: 目標方向から見た最終姿勢
         v = k_ρ ρ,  ω = k_α α + k_β β
     k_ρ > 0, k_β < 0, k_α - k_ρ > 0 で局所漸近安定（Siegwart "Autonomous Mobile Robots" 3.6）。
     後退も許す場合は |α| > π/2 なら前後を反転して扱う。
+
+    到着後（ρ < pos_tol、または holding=True で ρ < hold_tol）は向き合わせモード:
+    ω で向きを合わせつつ、v は「現在の前後方向の位置誤差」だけを打ち消す（その場旋回で目標から離れないように）。
     """
     g = g or GoToPoseGains()
     dx, dy = target.x - pose.x, target.y - pose.y
     rho = math.hypot(dx, dy)
-    if rho < g.pos_tol:
+    if rho < (g.hold_tol if holding else g.pos_tol):
         e_th = wrap_angle(target.th - pose.th)
-        if abs(e_th) < g.th_tol:
+        if abs(e_th) < g.th_tol and rho < g.pos_tol:
             return 0.0, 0.0, True
-        return 0.0, max(-w_max, min(w_max, g.k_heading * e_th)), False
+        w_lim = min(w_max, g.w_align_max)
+        w = max(-w_lim, min(w_lim, g.k_heading * e_th))
+        e_fwd = dx * math.cos(pose.th) + dy * math.sin(pose.th)   # 前後方向の位置誤差
+        v = g.k_rho * e_fwd if rho >= g.pos_tol else 0.0
+        v = max(-v_max, min(v_max, v))
+        return v, w, abs(e_th) < g.th_tol
     alpha = wrap_angle(math.atan2(dy, dx) - pose.th)
     direction = 1.0
     if g.allow_reverse and abs(alpha) > math.pi / 2:
