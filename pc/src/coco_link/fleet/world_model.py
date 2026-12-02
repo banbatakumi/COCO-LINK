@@ -4,10 +4,12 @@
   1. ビジョンの姿勢を基本とする
   2. ビジョンの遅延 (latency_ms + 受信からの経過時間) を、エンコーダから求めた (vx, wz) で外挿して補償
   3. ビジョンが一時的に途切れた (< odom_timeout_s) ときはオドメトリで推測航法、それ以上は「姿勢不明」
+  4. マーカーが回転中心からずれて貼られている場合は、RobotParams.marker_offset_x/y で回転中心の姿勢に直す
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -73,6 +75,15 @@ class World:
         return [(Vec2(o.x, o.y), o.r) for o in self.obstacles + self.cargo]
 
 
+def marker_to_center(marker: Pose2D, params: RobotParams) -> Pose2D:
+    """ビジョンが測ったマーカー中心の姿勢 → 回転中心（車輪軸の中点）の姿勢."""
+    ox, oy = params.marker_offset_x, params.marker_offset_y
+    if ox == 0.0 and oy == 0.0:
+        return marker
+    c, s = math.cos(marker.th), math.sin(marker.th)
+    return Pose2D(marker.x - (c * ox - s * oy), marker.y - (s * ox + c * oy), marker.th)
+
+
 class WorldModel:
     def __init__(self, net: NetworkConfig, fleet: FleetManager, port: int | None = None,
                  clock: Callable[[], float] = time.monotonic, odom_timeout_s: float = 0.5):
@@ -134,9 +145,10 @@ class WorldModel:
             obs_t = rx_t - ws.latency_ms / 1000.0
             for d in ws.robots:
                 seen[d.id] = d
+                pose = marker_to_center(Pose2D(d.x, d.y, d.th), self.robot_params(d.id))
                 prev = self._last_vision_pose.get(d.id)
-                if prev is None or prev[1] < obs_t - 1e-9 or prev[0] != Pose2D(d.x, d.y, d.th):
-                    self._last_vision_pose[d.id] = (Pose2D(d.x, d.y, d.th), obs_t)
+                if prev is None or prev[1] < obs_t - 1e-9 or prev[0] != pose:
+                    self._last_vision_pose[d.id] = (pose, obs_t)
 
         with self.fleet.lock:
             proxies = dict(self.fleet.robots)

@@ -1,5 +1,6 @@
 """operator 側（FleetManager / WorldModel / ControlCore）とシミュレータを UDP で繋いだ結合テスト."""
 
+import math
 import random
 import time
 
@@ -135,3 +136,13 @@ def test_mcap_logging_during_run(system, tmp_path):
     path = log.stop()
     topics = {t for t, _, _ in read_mcap(path)}
     assert {"/robot/1/telemetry", "/robot/1/cmd/cmd_vel", "/vision/world_state", "/core/state", "/core/event"} <= topics
+
+
+def test_marker_offset_converted_to_rotation_center():
+    from coco_link.fleet.world_model import marker_to_center
+    from coco_link.robot.params import RobotParams
+
+    params = RobotParams(marker_offset_x=0.10, marker_offset_y=0.0)
+    c = marker_to_center(Pose2D(1.0, 1.0, math.pi / 2), params)   # 上向き: マーカーは中心の 0.1 m 上
+    assert (c.x, c.y, c.th) == pytest.approx((1.0, 0.9, math.pi / 2), abs=1e-9)
+    assert marker_to_center(Pose2D(1.0, 1.0, 0.3), RobotParams()) == Pose2D(1.0, 1.0, 0.3)

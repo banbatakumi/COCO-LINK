@@ -29,6 +29,11 @@ python tools/generate_aruco_markers.py            # pc/output/markers/aruco_mark
 
 - ロボット上面の中心に、**マーカーの上辺（PDF の「↑前」）がロボットの前方** を向くように貼る
 - 床からマーカーまでの高さを測り、GUI の「マーカー高さ」に入力（視差補正に使う）
+- マーカーを回転中心（左右車輪軸の中点）に貼れない場合は、ずれ量を `pc/config/robots/robot_XX.yaml` の
+  `marker_offset_x`（前）/ `marker_offset_y`（左）[m] に書く。操作GUI（`fleet/world_model.py`）がビジョン姿勢を回転中心へ直す。
+  ずれ量は、手動操作でその場旋回を数回した MCAP から推定できる:
+  `python tools/estimate_marker_offset.py logs/xxx.mcap --robot 1`
+  （区間ごとの推定値が大きくばらつくなら、マーカーではなくキャスターの引っかかり等で回転中心自体が動いている）
 
 ### カメラ
 

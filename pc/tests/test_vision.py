@@ -86,3 +86,24 @@ def test_publisher_reaches_operator(field_cfg):
         pub.close()
         wm.close()
         fleet.close()
+
+
+def test_estimate_marker_offset_from_spin():
+    import math
+
+    import numpy as np
+
+    from coco_link.vision.marker_offset import estimate_marker_offset, spin_windows
+
+    # 回転中心 (1.0, 1.0) でその場旋回、マーカーは前方 0.10 m・左 0.02 m
+    t = np.arange(0.0, 2.0, 1 / 30)
+    th = 1.5 * t
+    x = 1.0 + 0.10 * np.cos(th) - 0.02 * np.sin(th)
+    y = 1.0 + 0.10 * np.sin(th) + 0.02 * np.cos(th)
+    cmd_t = np.arange(0.0, 2.0, 0.05)
+    wins = spin_windows(cmd_t, np.zeros_like(cmd_t), np.full_like(cmd_t, 1.5), delay=0.0)
+    fits = estimate_marker_offset(t, np.column_stack([x, y, np.array([math.remainder(a, math.tau) for a in th])]), wins)
+    assert len(fits) == 1
+    assert fits[0].offset_x == pytest.approx(0.10, abs=1e-6)
+    assert fits[0].offset_y == pytest.approx(0.02, abs=1e-6)
+    assert (fits[0].center_x, fits[0].center_y) == pytest.approx((1.0, 1.0), abs=1e-6)

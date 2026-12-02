@@ -42,6 +42,12 @@ $$
 !!! example "どれくらいずれるか"
     カメラ高さ 2.0 m、マーカー高さ 0.08 m、カメラ真下から 1.5 m 離れた場所では、$1.5 \times 0.08/2.0 = 6$ cm もずれる。補正は必須。
 
+!!! info "マーカーの取り付け位置のずれ"
+    制御は「回転中心（左右の車輪軸の中点）」の位置を前提にしています。マーカーが回転中心からずれて貼られていると、
+    その場旋回しただけでマーカー位置が円を描き、ロボットが目標から離れたように見えます。
+    ずれ量 $d$ を `marker_offset_x/y` に設定すると、操作GUIが $p_{\text{中心}} = p_{\text{マーカー}} - R(\theta)\,d$ で直します。
+    $d$ はその場旋回のログから最小二乗で推定できます（`tools/estimate_marker_offset.py`）。
+
 ## 6.4 ArUco マーカー
 
 **ArUco** は、白黒の正方形パターンで ID を表すマーカーです（QR コードの簡単版）。OpenCV に検出機能が入っています。
@@ -102,5 +108,6 @@ $$
 | ホモグラフィ・視差補正 | [`pc/src/coco_link/vision/calibration.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/vision/calibration.py) |
 | ArUco 検出・姿勢 | [`pc/src/coco_link/vision/aruco_tracker.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/vision/aruco_tracker.py) |
 | 色の検出 | [`pc/src/coco_link/vision/color_detector.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/vision/color_detector.py) |
+| マーカー取り付けずれの推定・補正 | [`pc/src/coco_link/vision/marker_offset.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/vision/marker_offset.py), [`pc/src/coco_link/fleet/world_model.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/fleet/world_model.py) |
 | 処理全体 | [`pc/src/coco_link/vision/pipeline.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/vision/pipeline.py) |
 | 使い方・設定 | [設計文書: ビジョン（技術）](../vision.md) |
