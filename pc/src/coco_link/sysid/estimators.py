@@ -89,6 +89,12 @@ def _interval_mean_speed(K: float, tau: float, ueff: np.ndarray, dt: np.ndarray)
     return out
 
 
+# 「車輪が回った」とみなす下限。これ未満のデータからは推定しない（0 や下限値を結果として採用しないため）
+MIN_WHEEL_SPEED = 1.0    # [rad/s] ステップ応答中の最大角速度
+MIN_WHEEL_ANGLE = 1.0    # [rad] 旋回中の左右車輪の回転角の差（合計）
+MIN_YAW_CHANGE = 0.2     # [rad] 旋回角（合計）
+
+
 def first_order(t: np.ndarray, theta: np.ndarray, u: np.ndarray, batt_v: np.ndarray, v_nom: float,
                 u0: float) -> FirstOrderFit:
     """ステップ応答から K, τ を推定する.
@@ -106,6 +112,9 @@ def first_order(t: np.ndarray, theta: np.ndarray, u: np.ndarray, batt_v: np.ndar
     t_mid = (t[:-1][ok] + t[1:][ok]) / 2
     if len(w_meas) < 20:
         raise ValueError("サンプルが不足しています")
+    if float(np.max(np.abs(w_meas))) < MIN_WHEEL_SPEED:
+        # 回っていないデータに当てはめると K が下限に張り付いた無意味な値になる
+        raise ValueError("車輪がほとんど回転していません（モータの出力・配線・電池を確認してください）")
     # 1. ARX
     A = np.column_stack([w_meas[:-1], ueff[:-1]])
     (a, b), *_ = np.linalg.lstsq(A, w_meas[1:], rcond=None)
@@ -140,8 +149,10 @@ def wheel_radius(distances: list[float], wheel_angles: list[float]) -> float:
 def tread(r: float, diff_angles: list[float], yaw_changes: list[float]) -> float:
     """旋回: Δψ = r (Δθ_R - Δθ_L) / b より b = r Σ|Δθ_R - Δθ_L| / Σ|Δψ|."""
     s = sum(abs(y) for y in yaw_changes)
-    if s < 1e-3:
+    if s < MIN_YAW_CHANGE:
         raise ValueError("ほとんど旋回していません")
+    if sum(abs(d) for d in diff_angles) < MIN_WHEEL_ANGLE:
+        raise ValueError("車輪がほとんど回転していません")
     return r * sum(abs(d) for d in diff_angles) / s
 
 
