@@ -103,7 +103,7 @@ Robot                                     Operator
 |---|---|---|
 | `robot_id` | int | |
 | `state` | string | `BOOT` / `IDLE` / `RUNNING` / `ESTOP` / `LOW_BATT` / `FAULT` |
-| `faults` | string 配列 | 例 `["imu","enc_l"]`。異常がなければ空 |
+| `faults` | string 配列 | 例 `["imu","enc_l"]`。異常がなければ空。`motor` / `enc_l` / `enc_r`（ADC 範囲外）/ `enc_l_stall` / `enc_r_stall`（duty を出しても回転が検出されない。開ループで走行継続）/ `imu` |
 | `batt_v` | float [V] | 分圧抵抗から換算した電池電圧。未搭載・未計測の場合は `0.0` |
 | `us_front_m`, `us_rear_m` | float [m] または `null` | 超音波距離。エコーなし（範囲外）は `null` |
 | `imu` | `{ax,ay,az}` [m/s²], `{gx,gy,gz}` [rad/s] | ロボット座標系。ジャイロバイアス未補正の生値 |
@@ -165,6 +165,7 @@ Robot                                     Operator
 | `batt_div_ratio` | 2.0 | – | (R1+R2)/R2 |
 | `motor_dir_l`, `motor_dir_r` | 1 | ±1 | |
 | `enc_dir_l`, `enc_dir_r` | 1 | ±1 | |
+| `wheel_fb` | 1 | 0/1 | 1: エンコーダで車輪速度 PI、0: フィードフォワードのみの開ループ（エンコーダ無しでの暫定運用） |
 
 ## 8. 動作確認方法
 

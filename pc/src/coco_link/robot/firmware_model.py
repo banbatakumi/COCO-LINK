@@ -23,6 +23,11 @@ VEL_LPF_ALPHA = 0.3         # 角速度推定の一次ローパス (spec §5.1)
 STOP_W_EPS = 0.05           # これ未満の目標角速度は停止扱い [rad/s] (spec §5.3)
 LOW_BATT_HOLD_S = 2.0       # spec §4
 LOW_BATT_HYST_V = 0.2
+# エンコーダ固着検出 (spec §5.3)
+STALL_DUTY = 0.6            # これ以上の |duty| を出しているのに
+STALL_OMEGA = 0.5           # |ω| がこれ未満 [rad/s] の状態が
+STALL_HOLD_S = 0.5          # この時間続いたら固着と判定
+STALL_CLEAR_OMEGA = 1.0     # |ω| がこれを超えたら固着解除 [rad/s]
 
 # 既定パラメータ (docs/protocol.md §7)
 DEFAULT_PARAMS: dict[str, float] = {
@@ -46,6 +51,7 @@ DEFAULT_PARAMS: dict[str, float] = {
     "motor_dir_r": 1,
     "enc_dir_l": 1,
     "enc_dir_r": 1,
+    "wheel_fb": 1,
 }
 
 # 値域チェック (spec §8)
@@ -70,6 +76,7 @@ PARAM_RANGES: dict[str, tuple[float, float]] = {
     "motor_dir_r": (-1, 1),
     "enc_dir_l": (-1, 1),
     "enc_dir_r": (-1, 1),
+    "wheel_fb": (0, 1),
 }
 
 MELODIES: dict[str, list[tuple[float, int]]] = {  # (周波数 Hz, ms)。0 Hz は休符 (spec §6.5)
@@ -121,32 +128,63 @@ class WheelController:
     def __init__(self) -> None:
         self.integral = 0.0
         self.ref_filt = 0.0
+        self.stall_t = 0.0        # 固着条件が成立している継続時間 [s]
+        self.stalled = False      # エンコーダ固着と判定済み（ラッチ。停止しても保持）
 
     def reset(self) -> None:
         self.integral = 0.0
         self.ref_filt = 0.0
+        self.stall_t = 0.0
+
+    def update_stall(self, u: float, w: float, dt: float, p: dict[str, float]) -> None:
+        """大きな duty なのに |ω| ≈ 0 が続いたらエンコーダ固着と判定する (spec §5.3)."""
+        if self.stalled:
+            if abs(w) > STALL_CLEAR_OMEGA:
+                self.stalled = False
+                self.stall_t = 0.0
+            return
+        if p["wheel_fb"] < 0.5 or abs(u) < STALL_DUTY or abs(w) >= STALL_OMEGA:
+            self.stall_t = 0.0
+            return
+        self.stall_t += dt
+        if self.stall_t >= STALL_HOLD_S:
+            self.stalled = True
 
     def update(self, w_ref: float, w: float, dt: float, p: dict[str, float], batt_v: float,
-               dw_ref: float = 0.0) -> float:
-        """w_ref: 目標角速度, w: 推定角速度, dw_ref: 目標角加速度（加速度フィードフォワード用）."""
+               dw_ref: float = 0.0, feedback: bool = True) -> float:
+        """w_ref: 目標角速度, w: 推定角速度, dw_ref: 目標角加速度（加速度フィードフォワード用）.
+
+        feedback=False ならエンコーダを使わずフィードフォワードだけで duty を決める（開ループ, spec §5.3）。
+        """
+        w_meas = w
+        if not feedback:
+            w = 0.0
         # 目標値にも速度推定と同じローパスを通し、遅れを揃えてから偏差をとる。
         # 揃えないと、加速中に推定値の遅れぶんの偽の偏差が PI に入りオーバーシュートする (spec §5.3)
         self.ref_filt += VEL_LPF_ALPHA * (w_ref - self.ref_filt)
         if abs(w_ref) < STOP_W_EPS and abs(w) < 0.2:
             self.integral = 0.0
             self.ref_filt = 0.0
+            self.stall_t = 0.0
             return 0.0
         e = self.ref_filt - w
         # モデル τ dω/dt + ω = K u の逆系: u = (ω* + τ dω*/dt) / K  （2自由度制御のフィードフォワード）
         u_ff = p["kff"] * (w_ref + p["tau_ff"] * dw_ref)
         u_dz = math.copysign(p["u_deadzone"], w_ref) if abs(w_ref) >= STOP_W_EPS else 0.0
-        u_unsat = u_ff + u_dz + p["kp"] * e + self.integral
         comp = p["batt_nominal_v"] / batt_v if batt_v > 1.0 else 1.0
+        if not feedback:
+            self.integral = 0.0
+            u = clamp((u_ff + u_dz) * comp, -1.0, 1.0)
+            self.update_stall(u, w_meas, dt, p)
+            return u
+        u_unsat = u_ff + u_dz + p["kp"] * e + self.integral
         u = u_unsat * comp
         # アンチワインドアップ: 飽和していない、または積分が飽和を緩める方向のときだけ積分
         if abs(u) < 1.0 or (u > 0) != (e > 0):
             self.integral += p["ki"] * e * dt
-        return clamp(u, -1.0, 1.0)
+        u = clamp(u, -1.0, 1.0)
+        self.update_stall(u, w_meas, dt, p)
+        return u
 
 
 class FirmwareModel:
@@ -263,6 +301,8 @@ class FirmwareModel:
         v = clamp(float(value), lo, hi)
         if key.startswith(("motor_dir", "enc_dir")):
             v = 1 if v >= 0 else -1
+        if key == "wheel_fb":
+            v = 1 if v >= 0.5 else 0
         if key == "robot_id":  # 再起動で反映 (spec §7)。参照実装ではそのまま保持のみ
             return True
         self.params[key] = v
@@ -297,6 +337,9 @@ class FirmwareModel:
             out = self._cmd_duty
         else:
             out = self._velocity_control(self._cmd_vx, self._cmd_wz, dt)
+        for c, name in zip(self._ctrl, ("enc_l_stall", "enc_r_stall"), strict=True):
+            if c.stalled:
+                self.faults.append(name)
         self.applied = (round(out[0], 4), round(out[1], 4))
         return out[0] * p["motor_dir_l"], out[1] * p["motor_dir_r"]
 
@@ -354,7 +397,7 @@ class FirmwareModel:
     def _update_state(self) -> None:
         p = self.params
         if self.state == m.STATE_BOOT:
-            self.state = m.STATE_FAULT if any(f.startswith(("enc", "motor")) for f in self.faults) else m.STATE_IDLE
+            self.state = m.STATE_FAULT if self._blocking_fault() else m.STATE_IDLE
             return
         # ウォッチドッグ (spec §4)
         if self.state == m.STATE_RUNNING and (self.t - self._last_cmd_t) * 1000.0 > p["watchdog_ms"]:
@@ -375,6 +418,15 @@ class FirmwareModel:
             self.state = m.STATE_IDLE
             self._low_since = None
 
+    def _blocking_fault(self) -> bool:
+        """走行を止める故障があるか. wheel_fb=0（開ループ）ならエンコーダ故障では止めない (spec §4)."""
+        enc_required = self.params["wheel_fb"] >= 0.5
+        return any(f.startswith("motor") or (enc_required and f in ("enc_l", "enc_r")) for f in self.faults)
+
+    def feedback_enabled(self) -> bool:
+        """車輪速度 PI を使うか（wheel_fb=1 かつ固着判定なし）."""
+        return self.params["wheel_fb"] >= 0.5 and not any(c.stalled for c in self._ctrl)
+
     def _velocity_control(self, vx: float, wz: float, dt: float) -> tuple[float, float]:
         p = self.params
         r, b = p["wheel_radius"], p["tread"]
@@ -383,9 +435,10 @@ class FirmwareModel:
         wl, wr = limit_wheel_speeds(*body_to_wheel(vx, wz, r, b), p["max_v"] / r)
         dmax = p["accel_limit"] / r * dt
         out = []
+        feedback = self.feedback_enabled()
         for i, w_ref in enumerate((wl, wr)):
             step = clamp(w_ref - self._w_target[i], -dmax, dmax)
             self._w_target[i] += step
             out.append(self._ctrl[i].update(self._w_target[i], self._omega[i], dt, p, self.batt_v,
-                                            dw_ref=step / dt if dt > 0 else 0.0))
+                                            dw_ref=step / dt if dt > 0 else 0.0, feedback=feedback))
         return out[0], out[1]

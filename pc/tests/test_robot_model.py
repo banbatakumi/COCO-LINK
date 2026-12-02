@@ -137,3 +137,54 @@ def test_randomized_params_reproducible():
     a = RobotParams().randomized(random.Random(1))
     b = RobotParams().randomized(random.Random(1))
     assert a == b and a != RobotParams()
+
+
+def run_stuck_encoder(fw: FirmwareModel, seconds: float, vx: float, wz: float, faults=()):
+    """エンコーダが固着（raw が一定）したまま cmd_vel を送り続ける. 最後の duty を返す."""
+    duty = (0.0, 0.0)
+    for k in range(round(seconds / DT)):
+        if k % 5 == 0:
+            fw.handle_message(m.CmdVel(vx=vx, wz=wz))
+        duty = fw.tick(DT, SensorInputs(enc_raw_l=1000, enc_raw_r=1000, batt_adc_v=2.4, faults=list(faults)))
+    return duty
+
+
+def test_open_loop_uses_feedforward_only():
+    fw, _ = make()
+    fw.set_param("wheel_fb", 0)
+    duty = run_stuck_encoder(fw, 2.0, vx=0.1, wz=0.0)
+    w = 0.1 / fw.params["wheel_radius"]
+    expected = fw.params["kff"] * w + fw.params["u_deadzone"]
+    assert duty == pytest.approx((expected, expected), abs=1e-3)
+    assert not any(f.endswith("_stall") for f in fw.faults)
+
+
+def test_stuck_encoder_detected_and_falls_back_to_open_loop():
+    fw, _ = make()
+    run_stuck_encoder(fw, 0.3, vx=0.1, wz=0.0)
+    assert fw.feedback_enabled()                      # 0.5 s 未満ではまだ判定しない
+    duty = run_stuck_encoder(fw, 2.0, vx=0.1, wz=0.0)
+    assert "enc_l_stall" in fw.faults and "enc_r_stall" in fw.faults
+    assert fw.state == m.STATE_RUNNING                # 走行は止めない
+    assert not fw.feedback_enabled()
+    assert max(abs(d) for d in duty) < 0.5            # PI の積分で ±1 に張り付かない
+
+
+def test_stall_clears_when_wheel_turns():
+    fw, plant = make()
+    run_stuck_encoder(fw, 1.5, vx=0.1, wz=0.0)
+    assert not fw.feedback_enabled()
+    for _ in range(20):
+        fw.handle_message(m.CmdVel(vx=0.2, wz=0.0))
+        run(fw, plant, 0.05)
+    assert fw.feedback_enabled()
+    assert not any(f.endswith("_stall") for f in fw.faults)
+
+
+def test_encoder_fault_blocks_only_with_feedback():
+    fw = FirmwareModel(1)
+    fw.tick(DT, SensorInputs(faults=["enc_l"]))
+    assert fw.state == m.STATE_FAULT
+    fw = FirmwareModel(1, {"wheel_fb": 0})
+    fw.tick(DT, SensorInputs(faults=["enc_l"]))
+    assert fw.state == m.STATE_IDLE

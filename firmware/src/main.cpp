@@ -934,11 +934,13 @@ void handleSerialLine(String line) {
     const uint8_t pins[2] = {config::PIN_ENC_LEFT, config::PIN_ENC_RIGHT};
     const char* names[2] = {"L", "R"};
     for (size_t i = 0; i < 2; ++i) {
-      Serial.printf("enc_%s mv=%u raw=%d count=%ld theta=%.4f omega=%.3f fault=%d\n", names[i],
-                    analogReadMilliVolts(pins[i]), encoders[i].prev_raw,
+      Serial.printf("enc_%s mv=%u raw=%d count=%ld theta=%.4f omega=%.3f fault=%d stall=%d\n",
+                    names[i], analogReadMilliVolts(pins[i]), encoders[i].prev_raw,
                     static_cast<long>(encoders[i].count), encoders[i].theta, encoders[i].omega,
-                    encoders[i].fault ? 1 : 0);
+                    encoders[i].fault ? 1 : 0, wheel_controllers[i].stalled ? 1 : 0);
     }
+    Serial.printf("wheel_fb=%d feedback=%s\n", params.wheel_fb >= 0.5F ? 1 : 0,
+                  feedbackEnabled() ? "on" : "off(開ループ)");
   } else if (line == "reboot") {
     ESP.restart();
   } else if (!line.isEmpty()) {
