@@ -52,7 +52,7 @@ src/coco_link/
   apps/       GUI（operator / simulator / vision / common）。ロジックは置かない
 config/       network.yaml, field.yaml, robots/default.yaml, robots/robot_XX.yaml（同定結果, コミットする）
 scenarios/    シミュレータ初期配置
-tools/        generate_aruco_markers.py（実寸PDF）, mcap_to_csv.py
+tools/        generate_aruco_markers.py（実寸PDF）, mcap_to_csv.py, setup_robot.py（実機の robot_id/固定IP/Wi-Fi をシリアルで設定）
 tests/        helpers.py（run_closed_loop: 通信抜きの高速閉ループ）, test_*.py
 ```
 

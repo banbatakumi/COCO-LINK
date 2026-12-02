@@ -20,6 +20,17 @@ pio device monitor --baud 115200
 
 初回起動後、シリアルモニタで Wi-Fi 資格情報を NVS に保存する。値をソースコードやリポジトリに書かない。
 
+**全台同じファームを書き込み、台ごとの違い（robot_id・固定IP・Wi-Fi）は NVS に保存する。** ファームを書き直しても NVS は残る
+（`pio run -t erase` で全消去した場合を除く）。USB でつないで、`pc/` で次のスクリプトを使うのが簡単:
+
+```bash
+python tools/setup_robot.py --id 2 --ip 192.168.11.201 --wifi-ssid <SSID>   # パスワードは対話入力（または環境変数 COCO_WIFI_PASS）
+python tools/setup_robot.py --id 3 --dhcp     # DHCP に戻す
+python tools/setup_robot.py --show            # 現在の設定を確認
+```
+
+ポートは自動検出し、書き込み後に `show` で反映を確認、Wi-Fi 接続まで待つ。シリアルモニタから直接入力してもよい:
+
 ```bash
 wifi <SSID> <PASSWORD>
 ```
