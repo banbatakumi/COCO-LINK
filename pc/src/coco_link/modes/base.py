@@ -35,6 +35,12 @@ class Visualization:
     paths: dict[str, list[tuple[float, float]]] = field(default_factory=dict)
     points: list[tuple[float, float, str]] = field(default_factory=list)  # (x, y, ラベル)
 
+    def copy(self) -> Visualization:
+        """GUI スレッドへ渡すための複製（制御スレッドがモード内で書き換えても描画中に壊れないように）."""
+        return Visualization(targets=dict(self.targets),
+                             paths={k: list(v) for k, v in self.paths.items()},
+                             points=list(self.points))
+
 
 def param(default: Any, label: str = "", **meta: Any):
     """GUI 表示情報付きのパラメータ宣言.

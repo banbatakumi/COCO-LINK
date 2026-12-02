@@ -80,6 +80,19 @@ def test_formation_over_udp(system):
     core.stop_mode()
 
 
+def test_snapshot_viz_is_independent_copy(system):
+    """GUI に渡す viz はモードの viz と別物（描画中に制御スレッドが書き換えても壊れない）."""
+    core, _ = system
+    assert wait_until(lambda: len(core.world_model.snapshot().usable_robots()) == 2)
+    core.start_mode("フォーメーション", core.modes["フォーメーション"].Params())
+    assert wait_until(lambda: core.snapshot.mode_name == "フォーメーション")
+    snap = core.snapshot
+    assert snap.viz is not core.mode.viz
+    assert snap.viz.paths is not core.mode.viz.paths
+    assert snap.viz.targets is not core.mode.viz.targets
+    core.stop_mode()
+
+
 def test_world_model_extrapolates_latency():
     """ビジョン遅延をエンコーダ速度で補償する."""
     t = [100.0]

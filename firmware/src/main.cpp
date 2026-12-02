@@ -22,6 +22,11 @@ constexpr float STOP_W_EPS = 0.05F;
 constexpr float DEFAULT_BATTERY_V = 4.8F;
 constexpr size_t MAX_DATAGRAM = 1400;
 constexpr uint32_t FAULT_RECOVERY_HOLD_MS = 1000;
+// エンコーダ固着検出（spec §5.3）: 大きな duty を出しているのに車輪が回っていないと判定する条件
+constexpr float STALL_DUTY = 0.6F;
+constexpr float STALL_OMEGA = 0.5F;       // [rad/s] これ未満を「回っていない」とみなす
+constexpr float STALL_CLEAR_OMEGA = 1.0F; // [rad/s] これを超えたら固着解除
+constexpr uint32_t STALL_HOLD_MS = 500;
 
 struct Params {
   float robot_id = 1;
@@ -44,6 +49,7 @@ struct Params {
   float motor_dir_r = 1;
   float enc_dir_l = 1;
   float enc_dir_r = 1;
+  float wheel_fb = 1;  // 1: エンコーダで PI フィードバック, 0: フィードフォワードのみ（開ループ）
 };
 
 enum class RobotState { BOOT, IDLE, RUNNING, ESTOP, LOW_BATT, FAULT };
@@ -70,6 +76,8 @@ struct EncoderData {
 struct WheelController {
   float integral = 0;
   float ref_filtered = 0;
+  uint32_t stall_since_ms = 0;  // 固着条件が成立し始めた時刻（0 = 不成立）
+  bool stalled = false;         // エンコーダ固着と判定済み（ラッチ）
 };
 
 struct Note {
@@ -105,6 +113,7 @@ constexpr ParameterRange PARAMETER_RANGES[] = {
     {"motor_dir_r", &Params::motor_dir_r, -1, 1},
     {"enc_dir_l", &Params::enc_dir_l, -1, 1},
     {"enc_dir_r", &Params::enc_dir_r, -1, 1},
+    {"wheel_fb", &Params::wheel_fb, 0, 1},
 };
 
 Preferences preferences;
@@ -194,6 +203,7 @@ void loadParams() {
   params.motor_dir_r = params.motor_dir_r < 0 ? -1 : 1;
   params.enc_dir_l = params.enc_dir_l < 0 ? -1 : 1;
   params.enc_dir_r = params.enc_dir_r < 0 ? -1 : 1;
+  params.wheel_fb = params.wheel_fb < 0.5F ? 0 : 1;
 }
 
 bool setParam(const char* key, float value) {
@@ -323,7 +333,11 @@ void resetMotion() {
   cmd_duty[1] = 0;
   wheel_target[0] = 0;
   wheel_target[1] = 0;
-  for (auto& controller : wheel_controllers) controller = {};
+  for (auto& controller : wheel_controllers) {
+    const bool stalled = controller.stalled;  // 固着判定は停止しても保持する
+    controller = {};
+    controller.stalled = stalled;
+  }
   applyMotors(0, 0);
 }
 
@@ -455,36 +469,76 @@ void updateEncoders(float dt) {
   }
 }
 
+bool feedbackEnabled() {
+  return params.wheel_fb >= 0.5F && !wheel_controllers[0].stalled && !wheel_controllers[1].stalled;
+}
+
+// 大きな duty なのに角速度がほぼ 0 の状態が続いたらエンコーダ固着と判定する（spec §5.3）。
+void updateStallDetection(size_t index, float output) {
+  auto& controller = wheel_controllers[index];
+  const float measured = fabsf(encoders[index].omega);
+  if (controller.stalled) {
+    if (measured > STALL_CLEAR_OMEGA) {
+      controller.stalled = false;
+      controller.stall_since_ms = 0;
+    }
+    return;
+  }
+  if (params.wheel_fb < 0.5F || fabsf(output) < STALL_DUTY || measured >= STALL_OMEGA) {
+    controller.stall_since_ms = 0;
+    return;
+  }
+  const uint32_t now = millis();
+  if (controller.stall_since_ms == 0) {
+    controller.stall_since_ms = now == 0 ? 1 : now;
+  } else if (static_cast<uint32_t>(now - controller.stall_since_ms) >= STALL_HOLD_MS) {
+    controller.stalled = true;
+  }
+}
+
 float updateWheelController(size_t index, float target, float dt, float target_accel) {
   auto& controller = wheel_controllers[index];
-  const float measured = encoders[index].omega;
+  const bool feedback = feedbackEnabled();
+  const float measured = feedback ? encoders[index].omega : 0;
   controller.ref_filtered += VELOCITY_LPF_ALPHA * (target - controller.ref_filtered);
   if (fabsf(target) < STOP_W_EPS && fabsf(measured) < 0.2F) {
     controller.integral = 0;
     controller.ref_filtered = 0;
+    controller.stall_since_ms = 0;
     return 0;
   }
-  const float error = controller.ref_filtered - measured;
   const float feed_forward = params.kff * (target + params.tau_ff * target_accel);
   const float deadzone = fabsf(target) >= STOP_W_EPS ? copysignf(params.u_deadzone, target) : 0;
+  if (!feedback) {
+    // 開ループ: モデルの逆系だけで duty を決める。エンコーダが無くても指令に比例した速度で走る
+    controller.integral = 0;
+    const float output = clampf(feed_forward + deadzone, -1, 1);
+    updateStallDetection(index, output);
+    return output;
+  }
+  const float error = controller.ref_filtered - measured;
   const float unconstrained = feed_forward + deadzone + params.kp * error + controller.integral;
   const float output = clampf(unconstrained, -1, 1);
   if (fabsf(output) < 1 || ((output > 0) != (error > 0))) {
     controller.integral += params.ki * error * dt;
   }
+  updateStallDetection(index, output);
   return output;
+}
+
+bool encoderFaultBlocksMotion() {
+  return params.wheel_fb >= 0.5F && (encoders[0].fault || encoders[1].fault);
 }
 
 void updateState() {
   if (state == RobotState::BOOT) {
-    state = (motor_fault || encoders[0].fault || encoders[1].fault)
+    state = (motor_fault || encoderFaultBlocksMotion())
                 ? RobotState::FAULT
                 : RobotState::IDLE;
     return;
   }
   if (state == RobotState::FAULT) {
-    const bool required_hardware_healthy =
-        !motor_fault && !encoders[0].fault && !encoders[1].fault;
+    const bool required_hardware_healthy = !motor_fault && !encoderFaultBlocksMotion();
     if (!required_hardware_healthy) {
       fault_recovery_since_ms = 0;
     } else if (fault_recovery_since_ms == 0) {
@@ -504,8 +558,7 @@ void updateState() {
     cmd_vx = 0;
     cmd_wz = 0;
   }
-  if ((state == RobotState::IDLE || state == RobotState::RUNNING) &&
-      (encoders[0].fault || encoders[1].fault)) {
+  if ((state == RobotState::IDLE || state == RobotState::RUNNING) && encoderFaultBlocksMotion()) {
     state = RobotState::FAULT;
     resetMotion();
     return;
@@ -564,6 +617,8 @@ void appendFaults(JsonArray faults) {
   if (motor_fault) faults.add("motor");
   if (encoders[0].fault) faults.add("enc_l");
   if (encoders[1].fault) faults.add("enc_r");
+  if (wheel_controllers[0].stalled) faults.add("enc_l_stall");
+  if (wheel_controllers[1].stalled) faults.add("enc_r_stall");
   if (imu_fault) faults.add("imu");
 }
 

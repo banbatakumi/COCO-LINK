@@ -203,7 +203,7 @@ class ControlCore:
                 self._send(cmds)
             self.snapshot = CoreSnapshot(
                 world=world, commands=cmds, mode_name=mode.name if mode else None,
-                mode_status=mode.status if mode else "", viz=mode.viz if mode else Visualization(),
+                mode_status=mode.status if mode else "", viz=mode.viz.copy() if mode else Visualization(),
                 estopped=self.estopped, loop_hz=1.0 / dt)
         for fn in list(self.tick_listeners):
             fn(self.snapshot)
