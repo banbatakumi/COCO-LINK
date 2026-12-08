@@ -36,7 +36,7 @@ DEFAULT_PARAMS: dict[str, float] = {
     "tread": 0.090,
     "max_v": 0.40,
     "max_w": 4.0,
-    "accel_limit": 1.0,
+    "accel_limit": 2.0,
     "kp": 0.02,
     "ki": 0.4,
     "kff": 0.04,

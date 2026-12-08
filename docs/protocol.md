@@ -152,7 +152,7 @@ Robot                                     Operator
 | `tread` | 0.090 | m | 左右車輪間距離（実効値）。同定で更新 |
 | `max_v` | 0.40 | m/s | |
 | `max_w` | 4.0 | rad/s | |
-| `accel_limit` | 1.0 | m/s² | 車輪目標速度の変化率制限 |
+| `accel_limit` | 2.0 | m/s² | 車輪目標速度の変化率制限（0.2 m/s まで 0.1 s。大きいほど応答が速いがスリップしやすい） |
 | `kp` | 0.02 | duty/(rad/s) | 車輪速度 PI |
 | `ki` | 0.4 | duty/rad | |
 | `kff` | 0.04 | duty/(rad/s) | フィードフォワード（≒ 1/K） |

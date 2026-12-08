@@ -34,7 +34,7 @@ struct Params {
   float tread = 0.090F;
   float max_v = 0.40F;
   float max_w = 4.0F;
-  float accel_limit = 1.0F;
+  float accel_limit = 2.0F;
   float kp = 0.02F;
   float ki = 0.4F;
   float kff = 0.04F;
