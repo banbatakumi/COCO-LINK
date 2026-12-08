@@ -17,6 +17,7 @@ constexpr uint8_t PIN_MOTOR_RIGHT_B = 10;  // D10
 constexpr uint32_t UDP_PORT = 50100;
 constexpr uint16_t OPERATOR_PORT = 50000;
 constexpr uint32_t CONTROL_PERIOD_US = 10000;
+constexpr int MAX_PACKETS_PER_LOOP = 8;  // loop 1 周で処理する UDP パケットの上限
 constexpr uint32_t HELLO_PERIOD_MS = 1000;
 constexpr uint32_t WIFI_RETRY_MS = 10000;  // AP未接続時の再接続間隔
 constexpr uint32_t DHCP_WARN_MS = 15000;  // AP接続後この時間IPが取れなければ警告

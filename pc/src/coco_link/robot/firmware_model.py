@@ -207,6 +207,9 @@ class FirmwareModel:
         self._cmd_wz = 0.0
         self._cmd_duty = (0.0, 0.0)
         self._last_cmd_t = -1e9
+        self._cmd_src: object = None          # 最後に受理した走行指令の送信元（IP, ポート）
+        self._cmd_seq: int | None = None      # その seq（古い指令の破棄に使う, spec §7）
+        self.stale_count = 0                  # 破棄した古い走行指令の数
         # 車輪
         self._enc = (EncoderUnwrapper(), EncoderUnwrapper())
         self._theta = [0.0, 0.0]
@@ -247,8 +250,25 @@ class FirmwareModel:
     def params_msg(self) -> m.Params:
         return m.Params(values=dict(self.params))
 
-    def handle_message(self, msg: m.Message) -> list[m.Message]:
-        """受信メッセージを処理し、返信メッセージのリストを返す (spec §4, §7)."""
+    def _is_stale(self, seq: int | None, src: object) -> bool:
+        """走行指令（cmd_vel/cmd_wheel/stop）が、すでに受理したものより古ければ True (spec §7).
+
+        Wi-Fi が一瞬詰まるとパケットがまとめて届いたり順序が入れ替わったりする。そのとき古い指令を
+        後から適用すると、ロボットが一瞬過去の指令に戻る。送信元が変わったとき（operator の再起動で
+        seq が 0 に戻る）と、ウォッチドッグ時間以上空いたときは比較せずに受理する。
+        """
+        if seq is None or self._cmd_seq is None or src != self._cmd_src:
+            return False
+        if (self.t - self._last_cmd_t) * 1000.0 > self.params["watchdog_ms"]:
+            return False
+        diff = (seq - self._cmd_seq) & 0xFFFFFFFF      # uint32 の巻き戻りを考慮した差
+        return diff == 0 or diff >= 0x80000000
+
+    def handle_message(self, msg: m.Message, seq: int | None = None, src: object = None) -> list[m.Message]:
+        """受信メッセージを処理し、返信メッセージのリストを返す (spec §4, §7).
+
+        seq, src はエンベロープの seq と送信元アドレス。与えられたときだけ古い走行指令を破棄する。
+        """
         self.rx_count += 1
         replies: list[m.Message] = []
         st = self.state
@@ -278,11 +298,17 @@ class FirmwareModel:
                 else:
                     self.play_tone(msg.freq_hz, msg.dur_ms)
         elif isinstance(msg, m.CmdVel | m.CmdWheel | m.Stop):
+            if self._is_stale(seq, src):
+                self.stale_count += 1
+                return replies
+            if seq is not None:
+                self._cmd_src, self._cmd_seq = src, seq
             if st in (m.STATE_IDLE, m.STATE_RUNNING):
                 if isinstance(msg, m.Stop):
                     self._mode = "vel"
                     self._cmd_vx = self._cmd_wz = 0.0
                     self.state = m.STATE_IDLE
+                    self._last_cmd_t = self.t
                 else:
                     if isinstance(msg, m.CmdVel):
                         self._mode = "vel"

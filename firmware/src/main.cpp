@@ -134,7 +134,7 @@ float applied[2] = {0, 0};
 float battery_voltage = 0;
 uint32_t last_command_ms = 0;
 uint32_t last_hello_ms = 0;
-uint32_t last_telemetry_ms = 0;
+float telemetry_acc_s = 0;  // 前回の telemetry からの経過（制御周期で積算）
 uint32_t last_control_us = 0;
 uint32_t last_sensor_time_ms = 0;
 uint32_t fault_recovery_since_ms = 0;
@@ -150,6 +150,11 @@ bool dhcp_warned = false;
 bool operator_known = false;
 IPAddress operator_ip;
 uint16_t operator_port = config::OPERATOR_PORT;
+// 古い走行指令の破棄（spec §7）: 最後に受理した走行指令の送信元と seq
+IPAddress command_src_ip;
+uint16_t command_src_port = 0;
+uint32_t command_seq = 0;
+bool command_seq_valid = false;
 String wifi_ssid;
 String wifi_password;
 String operator_host = "255.255.255.255";
@@ -680,6 +685,16 @@ void handleBuzzer(JsonObjectConst root) {
   }
 }
 
+// 走行指令が、すでに受理したものより古い（または重複）なら true（spec §7）。
+// 送信元が変わったとき（operator 再起動で seq が 0 に戻る）とウォッチドッグ時間以上空いたときは受理する。
+bool isStaleCommand(uint32_t seq, const IPAddress& from_ip, uint16_t from_port) {
+  if (!command_seq_valid || from_ip != command_src_ip || from_port != command_src_port) return false;
+  if (static_cast<uint32_t>(millis() - last_command_ms) > static_cast<uint32_t>(params.watchdog_ms)) {
+    return false;
+  }
+  return static_cast<int32_t>(seq - command_seq) <= 0;  // uint32 の巻き戻りを考慮
+}
+
 void handleMessage(JsonDocument& doc, const IPAddress& from_ip, uint16_t from_port) {
   if ((doc["v"] | 0) != 1 || !doc["type"].is<const char*>()) return;
   const char* type = doc["type"];
@@ -721,11 +736,22 @@ void handleMessage(JsonDocument& doc, const IPAddress& from_ip, uint16_t from_po
     sendParams();
   } else if (strcmp(type, "buzzer") == 0) {
     handleBuzzer(doc.as<JsonObjectConst>());
-  } else if (state == RobotState::IDLE || state == RobotState::RUNNING) {
+  } else {  // stop / cmd_vel / cmd_wheel
+    const bool has_seq = doc["seq"].is<uint32_t>();
+    const uint32_t seq = doc["seq"] | 0U;
+    if (has_seq && isStaleCommand(seq, from_ip, from_port)) return;
+    if (has_seq) {
+      command_src_ip = from_ip;
+      command_src_port = from_port;
+      command_seq = seq;
+      command_seq_valid = true;
+    }
+    if (state != RobotState::IDLE && state != RobotState::RUNNING) return;
     if (strcmp(type, "stop") == 0) {
       control_mode = ControlMode::VELOCITY;
       cmd_vx = 0;
       cmd_wz = 0;
+      last_command_ms = millis();
       state = RobotState::IDLE;
     } else if (strcmp(type, "cmd_vel") == 0) {
       control_mode = ControlMode::VELOCITY;
@@ -743,20 +769,29 @@ void handleMessage(JsonDocument& doc, const IPAddress& from_ip, uint16_t from_po
   }
 }
 
-void receiveUdp() {
+// 1 パケットを読んで処理する。読むものが無ければ false。
+bool receiveOnePacket() {
   const int packet_size = udp.parsePacket();
-  if (packet_size <= 0) return;
+  if (packet_size <= 0) return false;
   if (packet_size > static_cast<int>(MAX_DATAGRAM)) {
     while (udp.available()) udp.read();
-    return;
+    return true;
   }
   char buffer[MAX_DATAGRAM + 1];
   const int bytes_read = udp.read(buffer, packet_size);
-  if (bytes_read <= 0) return;
+  if (bytes_read <= 0) return true;
   buffer[bytes_read] = '\0';
   JsonDocument doc;
-  if (deserializeJson(doc, buffer, bytes_read)) return;
+  if (deserializeJson(doc, buffer, bytes_read)) return true;
   handleMessage(doc, udp.remoteIP(), udp.remotePort());
+  return true;
+}
+
+// Wi-Fi が一瞬詰まった後にまとめて届いたパケットを 1 周で処理し切る（spec §7）。
+// 古い走行指令は isStaleCommand() で捨てるので、最新の指令がすぐ反映される。
+void receiveUdp() {
+  for (int i = 0; i < config::MAX_PACKETS_PER_LOOP && receiveOnePacket(); ++i) {
+  }
 }
 
 // 固定IP設定（ip_addr が空なら DHCP）を解釈する。
@@ -1008,7 +1043,6 @@ void setup() {
   last_control_us = micros();
   next_control_us = last_control_us + config::CONTROL_PERIOD_US;
   last_hello_ms = millis() - config::HELLO_PERIOD_MS;
-  last_telemetry_ms = millis();
   Serial.println("COCO-LINK firmware ready. Wi-Fi: wifi <SSID> <PASSWORD>");
   if (wifi_ssid.isEmpty()) Serial.println("Wi-Fi未設定です。シリアルからwifiコマンドを入力してください。");
 }
@@ -1023,6 +1057,14 @@ void loop() {
 
   if (static_cast<int32_t>(now_us - next_control_us) >= 0) {
     controlTick(now_us);
+    // telemetry はセンサを読んだ直後に送る（センサ取得から送信までの遅れを最小にする, spec §7）
+    const float telemetry_period_s = 1.0F / params.telemetry_hz;
+    telemetry_acc_s += config::CONTROL_PERIOD_US * 1e-6F;
+    if (telemetry_acc_s >= telemetry_period_s - 1e-4F) {
+      telemetry_acc_s = fmodf(telemetry_acc_s, telemetry_period_s);
+      if (telemetry_acc_s > telemetry_period_s - 1e-4F) telemetry_acc_s = 0;
+      sendTelemetry(last_sensor_time_ms);
+    }
     next_control_us += config::CONTROL_PERIOD_US;
     if (static_cast<int32_t>(now_us - next_control_us) >=
         static_cast<int32_t>(config::CONTROL_PERIOD_US)) {
@@ -1033,11 +1075,5 @@ void loop() {
   if (static_cast<uint32_t>(now_ms - last_hello_ms) >= config::HELLO_PERIOD_MS) {
     last_hello_ms = now_ms;
     sendHello();
-  }
-  const uint32_t telemetry_period =
-      1000U / static_cast<uint32_t>(params.telemetry_hz);
-  if (static_cast<uint32_t>(now_ms - last_telemetry_ms) >= telemetry_period) {
-    last_telemetry_ms = now_ms;
-    sendTelemetry(last_sensor_time_ms);
   }
 }

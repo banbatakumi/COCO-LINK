@@ -188,3 +188,34 @@ def test_encoder_fault_blocks_only_with_feedback():
     fw = FirmwareModel(1, {"wheel_fb": 0})
     fw.tick(DT, SensorInputs(faults=["enc_l"]))
     assert fw.state == m.STATE_IDLE
+
+
+def test_stale_commands_are_dropped():
+    """まとめて届いた・順序が入れ替わった古い走行指令は捨てる (spec §7)."""
+    fw, plant = make()
+    run(fw, plant, 0.05)
+    op = ("192.168.0.10", 50000)
+    fw.handle_message(m.CmdVel(vx=0.2), seq=10, src=op)
+    fw.handle_message(m.CmdVel(vx=0.05), seq=9, src=op)       # 遅れて届いた古い指令
+    assert fw._cmd_vx == 0.2 and fw.stale_count == 1
+    fw.handle_message(m.CmdVel(vx=0.1), seq=10, src=op)       # 重複も捨てる
+    assert fw._cmd_vx == 0.2
+    fw.handle_message(m.Stop(), seq=11, src=op)
+    fw.handle_message(m.CmdVel(vx=0.2), seq=10, src=op)       # 停止より古い走行指令で動き出さない
+    assert fw.state == m.STATE_IDLE
+    # 非走行メッセージは seq に関係なく処理する
+    assert fw.handle_message(m.Ping(nonce=1), seq=1, src=op) == [m.Pong(nonce=1)]
+
+
+def test_stale_check_resets_on_new_source_and_seq_wrap():
+    fw, plant = make()
+    run(fw, plant, 0.05)
+    op = ("192.168.0.10", 50000)
+    fw.handle_message(m.CmdVel(vx=0.2), seq=0xFFFFFFFF, src=op)
+    fw.handle_message(m.CmdVel(vx=0.1), seq=0, src=op)        # uint32 の巻き戻りは新しい
+    assert fw._cmd_vx == 0.1
+    fw.handle_message(m.CmdVel(vx=0.15), seq=0, src=("192.168.0.10", 50001))  # operator 再起動（ポートが変わる）
+    assert fw._cmd_vx == 0.15
+    run(fw, plant, 0.5)                                        # ウォッチドッグ時間以上空いた
+    fw.handle_message(m.CmdVel(vx=0.05), seq=0, src=("192.168.0.10", 50001))
+    assert fw._cmd_vx == 0.05

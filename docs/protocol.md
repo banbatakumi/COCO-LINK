@@ -52,7 +52,7 @@ Robot                                     Operator
 | `v` | int | プロトコルバージョン。本書は `1`。不一致のメッセージは破棄してよい |
 | `type` | string | メッセージ種別（下表） |
 | `src` | string | 送信者。`"op"`, `"robot:<id>"`, `"vision"`, `"sim"` |
-| `seq` | uint32 | 送信者ごとの通し番号（欠落・順序逆転の検出用。2^32 で wrap） |
+| `seq` | uint32 | 送信者ごとの通し番号（欠落・順序逆転の検出用。2^32 で wrap）。ロボットは同じ送信元からの古い走行指令（`cmd_vel`/`cmd_wheel`/`stop`）を捨てる（firmware_spec §7） |
 | `t_ms` | uint32 | 送信者のモノトニック時刻 [ms]（ESP32 は `millis()`）。`telemetry` ではセンサ値を取得した制御周期の時刻 |
 
 例:

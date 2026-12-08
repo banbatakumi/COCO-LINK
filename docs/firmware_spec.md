@@ -68,8 +68,8 @@ firmware/
 
 ### 2.3 周期処理
 
-実装は単一の非ブロッキング `loop()` で処理する。制御・センサ取得は 100 Hz、telemetry は既定 50 Hz、
-`hello` は 1 Hz。UDP受信、シリアル設定、Wi-Fi再接続、ブザーのメロディ再生も同じループで短時間に処理し、
+実装は単一の非ブロッキング `loop()` で処理する。制御・センサ取得は 100 Hz、telemetry は既定 50 Hz
+（制御周期の直後に、周期を積算して送る。`telemetry_hz` は 100 の約数以外だと近い周期に丸まる）、`hello` は 1 Hz。UDP受信、シリアル設定、Wi-Fi再接続、ブザーのメロディ再生も同じループで短時間に処理し、
 `delay()` や `pulseIn()` は使わない。
 
 ## 3. 起動シーケンス
@@ -209,9 +209,14 @@ u     = clamp(u, -1, 1)
 
 - プロトコル詳細は [protocol.md](protocol.md)。
 - `WiFiUDP` で 50100 番を listen。受信ごとに `JsonDocument` で解析、`v != 1` は破棄。
+  `loop()` 1 周で溜まっているパケットを最大 8 個（`MAX_PACKETS_PER_LOOP`）まで処理する（Wi-Fi が詰まった後にまとめて届いても次の周回まで待たせない）。
+- **古い走行指令の破棄**: `cmd_vel` / `cmd_wheel` / `stop` は、最後に受理した走行指令と送信元 `(IP, port)` が同じで、
+  その受理から `watchdog_ms` 以内で、`seq` が同じか古い（`(int32)(seq - last_seq) <= 0`、uint32 の巻き戻りを考慮）なら捨てる。
+  遅れて届いた古い指令でロボットが一瞬過去の速度に戻るのを防ぐ。送信元が変わったとき（operator 再起動で `seq` が 0 に戻る）と
+  `watchdog_ms` 以上空いたときは比較せずに受理する。`estop` など走行指令以外は `seq` に関係なく処理する。
 - 送信元 `(IP, port)` を operator アドレスとして記憶（§2.1 of protocol）。
 - `hello` は 1 Hz で `operator_host`（既定 255.255.255.255）:50000 へ。
-- `telemetry` は operator 確定後 `telemetry_hz` で送信。1 メッセージ ≈ 400 byte。
+- `telemetry` は operator 確定後 `telemetry_hz` で、センサを読んだ制御周期の直後に送信する（取得から送信までの遅れを最小にする）。1 メッセージ ≈ 400 byte。
 - `seq` は送信ごとに +1。`t_ms` は `millis()`。
 - **`telemetry` の `t_ms` は、含まれるエンコーダ値・IMU 値を取得した制御周期の時刻とする**（送信時刻ではない）。
   システム同定はこの時刻で微分・積分を行うため、Wi-Fi の遅延揺らぎの影響を受けなくなる。
@@ -268,5 +273,6 @@ Wi-Fi パスワードはシリアルから入力し、`show` の出力にも表�
 | §5.3 車輪 PI | `WheelController.update()` |
 | ウォッチドッグ | `FirmwareModel.tick()` |
 | メッセージ処理 | `FirmwareModel.handle_message()` |
+| 古い走行指令の破棄（§7） | `FirmwareModel._is_stale()` |
 
 迷ったら Python 版の挙動を正とし、差異を見つけたら本書と Python 版の両方を直すこと。
