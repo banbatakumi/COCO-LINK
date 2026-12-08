@@ -9,9 +9,9 @@
 |---|---|---|
 | `/robot/<id>/telemetry` | テレメトリ（`robot_t_ms` = ロボット時計付き） | 50 Hz |
 | `/robot/<id>/hello`, `params`, `pong`, `sim_truth` | ロボットからのその他メッセージ | 随時 |
-| `/robot/<id>/cmd/<type>` | operator → ロボットの全指令（cmd_vel, set_led, ...） | 20 Hz |
+| `/robot/<id>/cmd/<type>` | operator → ロボットの全指令（cmd_vel, set_led, ...） | 50〜100 Hz |
 | `/vision/world_state` | ビジョン | 30 Hz |
-| `/core/state` | 制御周期ごとの推定姿勢・姿勢源・指令・目標・目標誤差・モード | 20 Hz |
+| `/core/state` | 制御周期ごとの推定姿勢・姿勢源・指令・目標・目標誤差・モード | 50〜100 Hz |
 | `/core/event` | モード開始/停止/パラメータ変更・E-STOP | 随時 |
 
 エンコーディングは JSON（スキーマは JSON Schema。dataclass の型ヒントから自動生成）。
@@ -26,6 +26,12 @@
   cd pc
   python tools/mcap_to_csv.py logs/coco_20261007_120000.mcap
   ```
+- **通信・応答の遅延を集計**（RTT、cmd_vel 送信間隔、world_state 受信間隔・推定遅延、停止からの発進指令 → duty 出力 / 車輪回転開始）:
+  ```bash
+  cd pc
+  python tools/latency_report.py logs/coco_20261007_120000.mcap --robot 1
+  ```
+  時刻は operator 側の記録時刻なので、「指令 → 〜」には telemetry が戻る片道分（RTT/2 程度）が含まれる。
 - **Python から直接**:
   ```python
   from coco_link.datalog import read_mcap

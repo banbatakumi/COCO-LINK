@@ -4,5 +4,6 @@ operator_robot_port: 50000   # hello / telemetry を受ける
 operator_vision_port: 50001  # world_state を受ける
 robot_port: 50100            # 実機の受信ポート。仮想ロボットは robot_port + robot_id
 bind_host: 0.0.0.0
-control_hz: 20.0             # 上位制御の周期
+control_hz: 50.0             # 上位制御の周期（ビジョンも手動操作も来ないときのタイマー）
+control_max_hz: 100.0        # world_state 受信・手動操作で即時に回すときの上限 (docs/control.md)
 disconnect_timeout_s: 2.0

@@ -69,7 +69,7 @@ class RobotTable(QTableWidget):
                 f"#{rid}" + (" (sim)" if px and px.is_simulated else ""),
                 "✓" if connected else "×",
                 t.state if t else "-",
-                _fmt(t.batt_v if t else None),
+                _fmt(t.batt_v if t and t.batt_v > 0 else None),
                 _fmt(t.us_front_m if t else None),
                 _fmt(t.us_rear_m if t else None),
                 f"{t.enc.wl:+.1f}/{t.enc.wr:+.1f}" if t else "-",
@@ -93,5 +93,5 @@ class RobotTable(QTableWidget):
                     item.setForeground(STATE_COLOR.get(text, QColor(0, 0, 0)))
                 if col == 1:
                     item.setForeground(QColor(0, 150, 0) if connected else QColor(200, 0, 0))
-                if col == 3 and t is not None:
+                if col == 3 and t is not None and t.batt_v > 0:
                     item.setForeground(QColor(220, 0, 0) if t.batt_v < 4.4 else QColor(0, 0, 0))

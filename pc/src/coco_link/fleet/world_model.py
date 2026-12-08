@@ -4,10 +4,15 @@
   1. ビジョンの姿勢を基本とする
   2. ビジョンの遅延 (latency_ms + 受信からの経過時間) を、エンコーダから求めた (vx, wz) で外挿して補償
   3. ビジョンが一時的に途切れた (< odom_timeout_s) ときはオドメトリで推測航法、それ以上は「姿勢不明」
+     （走行中のモーションブラーで数フレーム続けて見失うことがあるので、1 s までは推測航法で繋ぐ）
+     推測航法は snapshot() ごとに「前回の推定 + その時点の速度 × 経過時間」で積み上げる。
+     最後の観測から現在の速度で一括外挿すると、見失っている間に曲がった・止まった分が反映されないため。
+  4. マーカーが回転中心からずれて貼られている場合は、RobotParams.marker_offset_x/y で回転中心の姿勢に直す
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable
@@ -73,9 +78,18 @@ class World:
         return [(Vec2(o.x, o.y), o.r) for o in self.obstacles + self.cargo]
 
 
+def marker_to_center(marker: Pose2D, params: RobotParams) -> Pose2D:
+    """ビジョンが測ったマーカー中心の姿勢 → 回転中心（車輪軸の中点）の姿勢."""
+    ox, oy = params.marker_offset_x, params.marker_offset_y
+    if ox == 0.0 and oy == 0.0:
+        return marker
+    c, s = math.cos(marker.th), math.sin(marker.th)
+    return Pose2D(marker.x - (c * ox - s * oy), marker.y - (s * ox + c * oy), marker.th)
+
+
 class WorldModel:
     def __init__(self, net: NetworkConfig, fleet: FleetManager, port: int | None = None,
-                 clock: Callable[[], float] = time.monotonic, odom_timeout_s: float = 0.5):
+                 clock: Callable[[], float] = time.monotonic, odom_timeout_s: float = 1.0):
         self.net = net
         self.fleet = fleet
         self.clock = clock
@@ -84,7 +98,8 @@ class WorldModel:
         self.latest: m.WorldState | None = None
         self.latest_rx: float = -1e9
         self._last_vision_pose: dict[int, tuple[Pose2D, float]] = {}   # 推定に使った最終観測 (姿勢, 観測時刻)
-        self._odom: dict[int, tuple[Pose2D, float]] = {}               # 推測航法の状態
+        self._odom: dict[int, tuple[Pose2D, float, float]] = {}        # 推測航法の状態 (姿勢, 推定時刻, 元の観測時刻)
+        self._est_lock = threading.Lock()   # snapshot() は制御スレッドと GUI スレッドから呼ばれる
         self._params: dict[int, RobotParams] = {}
         self.listeners: list[Callable[[m.WorldState, float], None]] = []
         self.endpoint = UdpEndpoint("op", net.bind_host, net.operator_vision_port if port is None else port,
@@ -122,6 +137,10 @@ class WorldModel:
             self.latest_rx = self.clock() if now is None else now
 
     def snapshot(self) -> World:
+        with self._est_lock:
+            return self._snapshot()
+
+    def _snapshot(self) -> World:
         now = self.clock()
         with self.lock:
             ws, rx_t = self.latest, self.latest_rx
@@ -134,9 +153,10 @@ class WorldModel:
             obs_t = rx_t - ws.latency_ms / 1000.0
             for d in ws.robots:
                 seen[d.id] = d
+                pose = marker_to_center(Pose2D(d.x, d.y, d.th), self.robot_params(d.id))
                 prev = self._last_vision_pose.get(d.id)
-                if prev is None or prev[1] < obs_t - 1e-9 or prev[0] != Pose2D(d.x, d.y, d.th):
-                    self._last_vision_pose[d.id] = (Pose2D(d.x, d.y, d.th), obs_t)
+                if prev is None or prev[1] < obs_t - 1e-9 or prev[0] != pose:
+                    self._last_vision_pose[d.id] = (pose, obs_t)
 
         with self.fleet.lock:
             proxies = dict(self.fleet.robots)
@@ -155,8 +175,17 @@ class WorldModel:
                 pose0, t0 = vis
                 st.pose_age = now - t0
                 if st.pose_age < self.odom_timeout_s:
-                    # 遅延補償 / 一時欠測時の推測航法: 観測時刻から現在までを外挿
-                    st.pose = integrate_unicycle(pose0, st.vx, st.wz, max(0.0, st.pose_age))
+                    odom = self._odom.get(rid)
+                    if odom is None or odom[2] != t0 or odom[1] > now:
+                        # 新しい観測: 遅延補償（観測時刻から現在までを外挿）
+                        pose = integrate_unicycle(pose0, st.vx, st.wz, max(0.0, st.pose_age))
+                    else:
+                        # 同じ観測のまま: 前回の推定から積み上げる（推測航法）
+                        pose = integrate_unicycle(odom[0], st.vx, st.wz, now - odom[1])
+                    self._odom[rid] = (pose, now, t0)
+                    st.pose = pose
                     st.pose_source = "vision" if rid in seen and world.vision_age < 0.2 else "odom"
+                else:
+                    self._odom.pop(rid, None)
             world.robots[rid] = st
         return world

@@ -40,7 +40,7 @@ class VirtualRobotNode:
 
     def _on_message(self, env: Envelope, addr: Address) -> None:
         self.operator = addr
-        for reply in self.engine.deliver(self.robot_id, env.msg):
+        for reply in self.engine.deliver(self.robot_id, env.msg, env.seq, addr):
             self.endpoint.send(reply, addr)
 
     def update(self, dt: float) -> None:

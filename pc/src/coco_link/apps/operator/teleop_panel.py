@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 from ...fleet.control_core import ControlCore
 from ...protocol import messages as m
 
-KEY_HELP = ("<b>キー操作</b>（フィールドビューにフォーカス）<br>"
+KEY_HELP = ("<b>キー操作</b>（オペレータ画面にフォーカス）<br>"
             "W/↑: 前進　S/↓: 後退　A/←: 左旋回　D/→: 右旋回<br>"
             "Space: 停止　Esc: 全台 E-STOP")
 
@@ -36,8 +36,11 @@ class TeleopPanel(QWidget):
 
         self.robot_label = QLabel("対象: なし（一覧かフィールドでロボットを選択）")
         self.robot_label.setStyleSheet("font-weight: bold;")
+        self.robot_picker = QComboBox()
+        self.robot_picker.currentIndexChanged.connect(self._picked_robot)
         self.enable = QCheckBox("キーボード操作を有効にする")
         self.enable.setChecked(True)
+        self.drive_status = QLabel("キー入力待ち")
         self.v_max = QDoubleSpinBox()
         self.v_max.setRange(0.02, 0.6)
         self.v_max.setSingleStep(0.02)
@@ -48,7 +51,9 @@ class TeleopPanel(QWidget):
         self.w_max.setValue(1.5)
         drive = QGroupBox("走行")
         f = QFormLayout(drive)
+        f.addRow("接続ロボット", self.robot_picker)
         f.addRow(self.enable)
+        f.addRow("指令", self.drive_status)
         f.addRow("並進 [m/s]", self.v_max)
         f.addRow("旋回 [rad/s]", self.w_max)
         f.addRow(QLabel(KEY_HELP))
@@ -109,6 +114,7 @@ class TeleopPanel(QWidget):
         lay.addWidget(params)
         lay.addStretch(1)
 
+        self._driving = False
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._drive)
         self.timer.start(50)
@@ -116,7 +122,37 @@ class TeleopPanel(QWidget):
     def set_robot(self, rid: int) -> None:
         self.robot_id = rid
         self.robot_label.setText(f"対象: ロボット #{rid}")
+        self.robot_picker.blockSignals(True)
+        index = self.robot_picker.findData(rid)
+        if index >= 0:
+            self.robot_picker.setCurrentIndex(index)
+        self.robot_picker.blockSignals(False)
         self.core.fleet.request_params(rid)
+
+    def _picked_robot(self, index: int) -> None:
+        rid = self.robot_picker.itemData(index)
+        if rid is not None:
+            self.set_robot(int(rid))
+
+    def refresh_robots(self) -> None:
+        """姿勢認識なしでも、hello/telemetryで接続した機体を直接選べる."""
+        ids = self.core.fleet.connected_ids()
+        current = self.robot_id
+        existing = [self.robot_picker.itemData(i) for i in range(self.robot_picker.count())]
+        if ids == existing:
+            return
+        self.robot_picker.blockSignals(True)
+        self.robot_picker.clear()
+        for rid in ids:
+            self.robot_picker.addItem(f"ロボット #{rid}", rid)
+        selected = self.robot_picker.findData(current) if current in ids else (0 if ids else -1)
+        self.robot_picker.setCurrentIndex(selected)
+        self.robot_picker.blockSignals(False)
+        if selected >= 0 and current not in ids:
+            self.set_robot(ids[selected])
+        elif not ids:
+            self.robot_id = None
+            self.robot_label.setText("対象: なし（ロボット未接続）")
 
     def _targets(self) -> list[int | None]:
         return [None] if self.all_robots.isChecked() else ([self.robot_id] if self.robot_id is not None else [])
@@ -154,24 +190,36 @@ class TeleopPanel(QWidget):
             return True
         if key in (K.Key_W, K.Key_S, K.Key_A, K.Key_D, K.Key_Up, K.Key_Down, K.Key_Left, K.Key_Right, K.Key_Space):
             self.keys.add(key)
+            self._drive()
             return True
         return False
 
     def key_released(self, key: int) -> None:
         self.keys.discard(key)
+        self._drive()
 
     def _drive(self) -> None:
+        self.refresh_robots()
         if self.robot_id is not None:
             p = self.core.fleet.get(self.robot_id)
             if p and p.params:
                 self.params_label.setText("  ".join(f"{k}={v:g}" for k, v in sorted(p.params.items())))
         if not self.enable.isChecked() or self.robot_id is None or not self.keys:
+            if self._driving and self.robot_id is not None:
+                # キーを離した瞬間に停止指令を出す（MANUAL_TIMEOUT_S の失効を待たない）
+                self.core.set_manual(self.robot_id, 0.0, 0.0)
+            self._driving = False
+            self.drive_status.setText("停止")
             return
+        self._driving = True
         K = Qt.Key
         k = self.keys
         if K.Key_Space in k:
             self.core.set_manual(self.robot_id, 0.0, 0.0)
+            self.drive_status.setText("停止指令を送信")
             return
         fwd = (K.Key_W in k or K.Key_Up in k) - (K.Key_S in k or K.Key_Down in k)
         turn = (K.Key_A in k or K.Key_Left in k) - (K.Key_D in k or K.Key_Right in k)
-        self.core.set_manual(self.robot_id, fwd * self.v_max.value(), turn * self.w_max.value())
+        vx, wz = fwd * self.v_max.value(), turn * self.w_max.value()
+        self.core.set_manual(self.robot_id, vx, wz)
+        self.drive_status.setText(f"送信中  vx={vx:+.2f} m/s  wz={wz:+.2f} rad/s")

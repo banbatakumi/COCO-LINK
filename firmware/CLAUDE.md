@@ -1,6 +1,6 @@
 # CLAUDE.md — firmware/（ESP32 ファームウェア）
 
-ロボット（ESP32, PlatformIO + Arduino）のファームウェア。**まだ未着手**。リポジトリ全体のルールは `../CLAUDE.md`。
+ロボット（XIAO ESP32-C3, PlatformIO + Arduino）のファームウェア。リポジトリ全体のルールは `../CLAUDE.md`。
 
 ## 作るときに守ること
 

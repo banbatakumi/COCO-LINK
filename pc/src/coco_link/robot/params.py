@@ -25,6 +25,10 @@ class RobotParams:
     us_offset: float = 0.06
     us_fov_deg: float = 30.0
     us_max_range: float = 2.0
+    # ビジョンのマーカー中心の、回転中心（左右車輪軸の中点）から見た位置 [m]（ロボット座標系: x前・y左）。
+    # ビジョン姿勢をこの分だけ戻して回転中心の姿勢にする。tools/estimate_marker_offset.py で推定できる
+    marker_offset_x: float = 0.0
+    marker_offset_y: float = 0.0
 
     # ---- 派生量
     @property

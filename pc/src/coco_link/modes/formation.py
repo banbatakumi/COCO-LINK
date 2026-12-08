@@ -12,9 +12,9 @@ import colorsys
 import math
 from dataclasses import dataclass
 
-from ..common.geometry import Pose2D, wrap_angle
+from ..common.geometry import Pose2D, Vec2, wrap_angle
 from ..control.formation import SHAPES, assign_slots, slot_poses
-from ..control.pose_tracking import GoToPoseGains, go_to_pose
+from ..control.pose_tracking import ArrivalLatch, GoToPoseGains, go_to_pose
 from ..control.safety import avoid_robots
 from .base import Mode, RobotCommand, param
 from .registry import register_mode
@@ -42,11 +42,16 @@ class FormationMode(Mode):
         self._ids: tuple[int, ...] = ()
         self._heading = 0.0
         self._arrived_all = False
+        self._nav_targets: dict[int, Vec2] = {}
+        self._nav_speeds: dict[int, float] = {}
+        self._latch = ArrivalLatch()
 
     def on_start(self, world) -> None:
         self._heading = math.radians(self.params.heading_deg)
+        self.nav.reset()
         self._ids = ()
         self._arrived_all = False
+        self._latch.reset()
 
     def update_params(self, params) -> None:
         shape_changed = params.shape != self.params.shape
@@ -59,11 +64,19 @@ class FormationMode(Mode):
     def on_field_click(self, x: float, y: float) -> None:
         self.params.center_x, self.params.center_y = x, y
 
+    def navigation_targets(self, world):
+        return dict(self._nav_targets)
+
+    def navigation_speeds(self, world):
+        return dict(self._nav_speeds)
+
     def center(self) -> Pose2D:
         return Pose2D(self.params.center_x, self.params.center_y, self._heading)
 
     def step(self, world, dt):
         p = self.params
+        self._nav_targets.clear()
+        self._nav_speeds.clear()
         robots = world.usable_robots()
         if not robots:
             self.status = "制御可能なロボットがいません（接続・ビジョン認識を確認）"
@@ -84,7 +97,10 @@ class FormationMode(Mode):
             target = slots[self.assignment[rid]]
             self.viz.targets[rid] = target
             v_max = min(p.max_speed, r.params.max_speed)
-            v, w, ok = go_to_pose(r.pose, target, v_max, 3.0, gains)
+            self._nav_targets[rid] = target.pos
+            self._nav_speeds[rid] = v_max
+            holding = self._latch.update(rid, r.pose.distance_to(target), gains)
+            v, w, ok = go_to_pose(r.pose, target, v_max, 3.0, gains, holding)
             if self._arrived_all and p.rotate_dps:
                 ok = r.pose.distance_to(target) < 0.05     # 回転中は位置だけで判定
             others = [o.pose.pos for oid, o in robots.items() if oid != rid]

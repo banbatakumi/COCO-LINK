@@ -1,5 +1,9 @@
 """ControlCore: 上位制御のメインループ（Qt 非依存スレッド）.
 
+周期は「タイマー（control_hz）」と「イベント（world_state 受信・手動操作）」の両方で回す。
+新しい観測や操作が来たら次のタイマーを待たずに即 tick し、待ち時間（最大 1/control_hz）を無くす。
+ただし tick の間隔は 1/control_max_hz 未満にしない。
+
 各周期で
   1. WorldModel からスナップショットを取得
   2. 実行中のモード / オーバーライド（システム同定）/ 手動操作 から指令を得る
@@ -74,6 +78,8 @@ class ControlCore:
         self._last_tick: float | None = None
         self._last_ping = 0.0
         self._last_estop_tx = 0.0
+        self._wake = threading.Event()
+        self.world_model.listeners.append(lambda _ws, _now: self._wake.set())
 
     # ------------------------------------------------------------ ライフサイクル
     def start(self, thread: bool = True) -> ControlCore:
@@ -96,17 +102,24 @@ class ControlCore:
 
     def _loop(self) -> None:
         period = 1.0 / self.net.control_hz
-        next_t = time.monotonic()
+        min_period = 1.0 / max(self.net.control_max_hz, self.net.control_hz)
         while self._running:
+            t0 = time.monotonic()
+            self._wake.clear()           # tick より前に消す: tick 中に来たイベントは次の待ちで拾う
             try:
                 self.tick()
             except Exception:
                 log.exception("control tick failed")
-            next_t += period
-            delay = next_t - time.monotonic()
-            if delay < -period:          # 大きく遅れたら追いつくのを諦める
-                next_t = time.monotonic()
-            time.sleep(max(0.0, delay))
+            # イベントが来るか、タイマー周期が来るまで待つ
+            self._wake.wait(max(0.0, t0 + period - time.monotonic()))
+            # 上限レートを守る（イベントが続けて来ても control_max_hz を超えない）
+            rest = t0 + min_period - time.monotonic()
+            if rest > 0:
+                time.sleep(rest)
+
+    def wake(self) -> None:
+        """次のタイマーを待たずに制御周期を回す（新しい観測・操作が来たとき）."""
+        self._wake.set()
 
     # ------------------------------------------------------------ GUI から呼ぶ API
     def start_mode(self, name: str, params: Any = None) -> Mode:
@@ -140,7 +153,10 @@ class ControlCore:
     def set_manual(self, robot_id: int, vx: float, wz: float) -> None:
         """手動操作. 0.3 s 以内に再度呼ばれないと失効する（キーを離したら止まる）."""
         with self.lock:
+            prev = self._manual.get(robot_id)
             self._manual[robot_id] = (vx, wz, self.clock())
+        if prev is None or prev[:2] != (vx, wz):    # 操作が変わったときだけ即時に送る
+            self.wake()
 
     def send_direct(self, robot_id: int | None, msg: m.Message) -> None:
         """LED・ブザー・パラメータなどを直接送る. robot_id=None なら全台."""
@@ -190,7 +206,7 @@ class ControlCore:
                     self.fleet.send_all(m.EStop())
             else:
                 if mode is not None:
-                    cmds.update(mode.step(world, dt))
+                    cmds.update(mode.run(world, dt))
                 if self.override is not None and self.override.active:
                     cmds.update(self.override.step(world, dt))
                 for rid, (vx, wz, t) in list(self._manual.items()):
@@ -203,7 +219,7 @@ class ControlCore:
                 self._send(cmds)
             self.snapshot = CoreSnapshot(
                 world=world, commands=cmds, mode_name=mode.name if mode else None,
-                mode_status=mode.status if mode else "", viz=mode.viz if mode else Visualization(),
+                mode_status=mode.status if mode else "", viz=mode.viz.copy() if mode else Visualization(),
                 estopped=self.estopped, loop_hz=1.0 / dt)
         for fn in list(self.tick_listeners):
             fn(self.snapshot)

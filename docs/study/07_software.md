@@ -10,6 +10,7 @@
 | **PySide6**（Qt） | 画面（GUI）を作る部品集 | Mac と Windows の両方で同じ見た目で動く |
 | **OpenCV** | 画像処理ライブラリ | ArUco マーカー検出・ホモグラフィ・色処理が入っている |
 | **ESP32** | ロボットのマイコン | Wi-Fi 内蔵、安価、2 系統の I2C など周辺機能が豊富 |
+| **PlatformIO + Arduino** | XIAO ESP32-C3 の開発環境 | `firmware/` でビルドし、Wi-Fi・モータ・センサを動かす |
 | **UDP + JSON** | 通信の方式とデータの書き方 | 速い・軽い・人間が読める（7.3） |
 | **ROS は使わない** | ロボット用の定番ミドルウェア | プロジェクトの要件として使わない。代わりに通信の決まり（プロトコル）を自分たちで設計した |
 
@@ -52,6 +53,8 @@
 ```
 
 「プロトコル v1、種類は速度指令、送り主は操作GUI、通し番号 1024、時刻 53.122 秒、前進 0.15 m/s、右回り 0.3 rad/s」という意味です。
+通し番号 `seq` はロボット側で使っています。Wi-Fi が一瞬詰まると、古い指令が新しい指令より後に届くことがあります。
+ロボットは **すでに受け取った番号より古い速度指令を捨てる** ので、一瞬だけ過去の速度に戻ることがありません。
 このような **通信の決まりごと** を **プロトコル** といい、`docs/protocol.md` に全部書いてあります。
 **PC とロボット（ファームウェア）は別の言語・別の人が作るので、この文書が両者の「契約」** になります。
 
@@ -70,6 +73,7 @@ flowchart LR
 ```
 
 - シミュレータの仮想ロボットは、ファームウェアの仕様書どおりに動く **Python 版のファームウェア（参照実装）** で動いている
+- 実機用ファームウェアは `firmware/` にあり、プロトコル v1 の UDP/JSON と 100 Hz の車輪制御を実装している。センサや受入試験が未完了の箇所は仕様書に明記する
 - だから **操作GUIは相手が実機かシミュレータか区別しない**。シミュレータで動いたものは実機でも動く
 - ファームウェアを作る人は、迷ったらこの Python 版と同じ動きにすればよい（仕様書 + 動く手本）
 
@@ -79,11 +83,11 @@ flowchart LR
 
 フォーメーションや人追従などの動作（モード）は、決まった形のクラスを 1 ファイル書いて `modes/` フォルダに置くだけで、
 **操作GUIの一覧に自動で出てきて、パラメータの入力欄も自動で作られます**。このような拡張の仕組みを **プラグイン** といいます。
-今後の「協調物資運搬」や「経路計画走行」も、画面のプログラムを触らずに追加できます。
+今後の「音楽に合わせたパフォーマンス」も、画面のプログラムを触らずに追加できます。
 
 ## 7.6 テストと CI
 
-- **自動テスト**（pytest）: プログラムが正しく動くかを、プログラムで確認する仕組み。COCO-LINK には **127 個** のテストがある。例えば
+- **自動テスト**（pytest）: プログラムが正しく動くかを、プログラムで確認する仕組み。COCO-LINK には **155 個** のテストがある。例えば
     - 通信メッセージを送って受け取ると元に戻るか
     - ファームウェアの参照実装が、指令が途絶えたら 300 ms で止まるか
     - フォーメーションが 25 秒以内に完成するか（シミュレータを高速に回して確認）
@@ -125,9 +129,11 @@ COCO-LINK では機能ごとにブランチを分け（`feature/sysid` など）
 | 内容 | 場所 |
 |---|---|
 | メッセージの定義 | [`pc/src/coco_link/protocol/messages.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/protocol/messages.py) |
+| XIAO ESP32-C3 のファームウェア | [`firmware/`](https://github.com/banbatakumi/COCO-LINK/tree/main/firmware) |
 | 通信の決まり | [設計文書: 通信プロトコル](../protocol.md) |
 | モードの追加方法 | [設計文書: モードの追加](../adding_a_mode.md) |
 | テスト | [`pc/tests/`](https://github.com/banbatakumi/COCO-LINK/tree/main/pc/tests) |
 | CI | [`.github/workflows/ci.yml`](https://github.com/banbatakumi/COCO-LINK/blob/main/.github/workflows/ci.yml) |
 | ログ | [設計文書: データロギング](../data_logging.md) |
+| 遅延の集計 | [`pc/tools/latency_report.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/tools/latency_report.py) |
 | Git の運用 | [設計文書: Git 運用](../git_workflow.md) |

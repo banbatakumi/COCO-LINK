@@ -145,3 +145,38 @@ def test_runner_over_udp():
     finally:
         runner.stop()
         core.close()
+
+
+def test_estimators_reject_stalled_wheels():
+    """モータが回らなかったデータから K や tread を「推定」しない（tread=0 の保存でゼロ除算した不具合）."""
+    t = np.arange(0, 3, 0.01)
+    u = np.where(t > 0.5, 0.8, 0.0)
+    theta = np.random.default_rng(0).normal(0, 1e-3, len(t))   # 車輪は止まったまま（エンコーダのノイズのみ）
+    with pytest.raises(ValueError, match="回転していません"):
+        est.first_order(t, theta, u, np.full_like(t, 4.8), 4.8, 0.1)
+    with pytest.raises(ValueError, match="旋回していません"):
+        est.tread(0.021, [0.0, 0.0], [0.0007, -0.004])
+    with pytest.raises(ValueError, match="回転していません"):
+        est.tread(0.021, [0.01, -0.01], [1.5, -1.5])
+
+
+def test_runner_rejects_non_positive_params(monkeypatch):
+    """推定が 0 以下の物理量を返したら失敗扱いにし、現在の推定値を上書きしない."""
+    from coco_link.sysid import runner as runner_mod
+    from coco_link.sysid.experiments import ExperimentResult
+
+    class ZeroTread:
+        name = label = "spin"
+
+        def estimate(self, rec, ctx):
+            return ExperimentResult("spin", params={"tread": 0.0}, message="b = 0")
+
+    monkeypatch.setitem(runner_mod.EXPERIMENTS, "spin", ZeroTread())
+    runner = runner_mod.SysIdRunner.__new__(runner_mod.SysIdRunner)   # ControlCore 無しで結果処理だけ試す
+    runner.current, runner.results, runner.log, runner.recording = "spin", {}, [], object()
+    runner.ctx = SysIdContext(params=RobotParams(), options=SysIdOptions())
+    runner._next_experiment = lambda: setattr(runner, "current", None)
+    runner._restore_telemetry_rate = lambda: None
+    runner._finish_experiment()
+    assert not runner.results["spin"].ok
+    assert runner.ctx.params.tread == RobotParams().tread

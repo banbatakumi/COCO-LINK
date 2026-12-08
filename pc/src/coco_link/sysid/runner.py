@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import math
 from dataclasses import asdict, replace
 
 from ..fleet.control_core import ControlCore
@@ -19,6 +20,9 @@ from .experiments import EXPERIMENTS, ExperimentResult, SysIdContext, SysIdOptio
 from .recording import Recording, TelemetrySample, VisionSample
 
 log = logging.getLogger(__name__)
+
+# 0 以下になり得ない物理量。推定がこれを返したら失敗扱いにする（tread=0 で運動学がゼロ除算になる）
+POSITIVE_PARAMS = ("wheel_radius", "tread", "motor_gain_l", "motor_gain_r", "motor_tau_l", "motor_tau_r")
 
 
 class SysIdRunner:
@@ -174,6 +178,9 @@ class SysIdRunner:
         except Exception as e:   # 推定失敗でも他の試験は続ける
             log.exception("estimation failed")
             res = ExperimentResult(exp.name, ok=False, message=f"推定に失敗: {e}")
+        bad = [k for k, v in res.params.items() if not math.isfinite(v) or (k in POSITIVE_PARAMS and v <= 0)]
+        if res.ok and bad:
+            res = replace(res, ok=False, message=f"推定値が不正です（{', '.join(bad)}）: {res.message}")
         self.results[exp.name] = res
         if res.ok and res.params:
             self.ctx.params = replace(self.ctx.params, **res.params)

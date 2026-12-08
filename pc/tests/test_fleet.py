@@ -1,5 +1,6 @@
 """operator 側（FleetManager / WorldModel / ControlCore）とシミュレータを UDP で繋いだ結合テスト."""
 
+import math
 import random
 import time
 
@@ -80,6 +81,19 @@ def test_formation_over_udp(system):
     core.stop_mode()
 
 
+def test_snapshot_viz_is_independent_copy(system):
+    """GUI に渡す viz はモードの viz と別物（描画中に制御スレッドが書き換えても壊れない）."""
+    core, _ = system
+    assert wait_until(lambda: len(core.world_model.snapshot().usable_robots()) == 2)
+    core.start_mode("フォーメーション", core.modes["フォーメーション"].Params())
+    assert wait_until(lambda: core.snapshot.mode_name == "フォーメーション")
+    snap = core.snapshot
+    assert snap.viz is not core.mode.viz
+    assert snap.viz.paths is not core.mode.viz.paths
+    assert snap.viz.targets is not core.mode.viz.targets
+    core.stop_mode()
+
+
 def test_world_model_extrapolates_latency():
     """ビジョン遅延をエンコーダ速度で補償する."""
     t = [100.0]
@@ -100,7 +114,12 @@ def test_world_model_extrapolates_latency():
         t[0] = 100.3      # ビジョンが途絶 → 推測航法
         st = wm.snapshot().robots[1]
         assert st.pose_source == "odom" and st.pose.x == pytest.approx(1.0 + 0.2 * 0.4, abs=1e-6)
-        t[0] = 101.0      # 長く途絶 → 不明
+        # 途絶中に止まったら、止まった位置に留まる（最後の観測から現在速度で一括外挿しない）
+        proxy.telemetry = m.Telemetry(robot_id=1, state="RUNNING", enc=m.Encoders(wl=0.0, wr=0.0))
+        t[0] = 100.8
+        st = wm.snapshot().robots[1]
+        assert st.pose_source == "odom" and st.pose.x == pytest.approx(1.0 + 0.2 * 0.4, abs=1e-6)
+        t[0] = 101.0      # 長く途絶 (> 1 s) → 不明
         assert wm.snapshot().robots[1].pose is None
     finally:
         fleet.close()
@@ -122,3 +141,50 @@ def test_mcap_logging_during_run(system, tmp_path):
     path = log.stop()
     topics = {t for t, _, _ in read_mcap(path)}
     assert {"/robot/1/telemetry", "/robot/1/cmd/cmd_vel", "/vision/world_state", "/core/state", "/core/event"} <= topics
+
+
+def test_marker_offset_converted_to_rotation_center():
+    from coco_link.fleet.world_model import marker_to_center
+    from coco_link.robot.params import RobotParams
+
+    params = RobotParams(marker_offset_x=0.10, marker_offset_y=0.0)
+    c = marker_to_center(Pose2D(1.0, 1.0, math.pi / 2), params)   # 上向き: マーカーは中心の 0.1 m 上
+    assert (c.x, c.y, c.th) == pytest.approx((1.0, 0.9, math.pi / 2), abs=1e-9)
+    assert marker_to_center(Pose2D(1.0, 1.0, 0.3), RobotParams()) == Pose2D(1.0, 1.0, 0.3)
+
+
+def test_control_loop_wakes_on_events():
+    """タイマー周期を待たずに world_state 受信・手動操作で即 tick し、上限レートは守る."""
+    from coco_link.net.udp import UdpEndpoint
+
+    net = NetworkConfig(bind_host="127.0.0.1", operator_robot_port=0, operator_vision_port=0,
+                        control_hz=2.0, control_max_hz=50.0)    # タイマーは 0.5 s ごと
+    core = ControlCore(net)
+    ticks: list[float] = []
+    core.tick_listeners.append(lambda _s: ticks.append(time.monotonic()))
+    core.start()
+    tx = UdpEndpoint("vision", "127.0.0.1", 0).start()
+    try:
+        assert wait_until(lambda: len(ticks) >= 1)
+        time.sleep(0.1)
+        # world_state を受けたら次のタイマー（最大 0.5 s 後）を待たずに回る
+        n, t_send = len(ticks), time.monotonic()
+        tx.send(m.WorldState(), ("127.0.0.1", core.world_model.endpoint.port))
+        assert wait_until(lambda: len(ticks) > n, timeout=0.3)
+        assert ticks[n] - t_send < 0.1
+        time.sleep(0.1)
+        # 手動操作でも即時に回る
+        n, t_send = len(ticks), time.monotonic()
+        core.set_manual(1, 0.1, 0.0)
+        assert wait_until(lambda: len(ticks) > n, timeout=0.3)
+        assert ticks[n] - t_send < 0.1
+        # イベントが連続しても control_max_hz (50 Hz) を超えない
+        n, t0 = len(ticks), time.monotonic()
+        while time.monotonic() - t0 < 0.5:
+            core.wake()
+            time.sleep(0.002)
+        rate = (len(ticks) - n) / 0.5
+        assert 20 < rate <= 55
+    finally:
+        tx.close()
+        core.close()

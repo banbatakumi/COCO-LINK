@@ -52,7 +52,7 @@ Robot                                     Operator
 | `v` | int | プロトコルバージョン。本書は `1`。不一致のメッセージは破棄してよい |
 | `type` | string | メッセージ種別（下表） |
 | `src` | string | 送信者。`"op"`, `"robot:<id>"`, `"vision"`, `"sim"` |
-| `seq` | uint32 | 送信者ごとの通し番号（欠落・順序逆転の検出用。2^32 で wrap） |
+| `seq` | uint32 | 送信者ごとの通し番号（欠落・順序逆転の検出用。2^32 で wrap）。ロボットは同じ送信元からの古い走行指令（`cmd_vel`/`cmd_wheel`/`stop`）を捨てる（firmware_spec §7） |
 | `t_ms` | uint32 | 送信者のモノトニック時刻 [ms]（ESP32 は `millis()`）。`telemetry` ではセンサ値を取得した制御周期の時刻 |
 
 例:
@@ -103,8 +103,8 @@ Robot                                     Operator
 |---|---|---|
 | `robot_id` | int | |
 | `state` | string | `BOOT` / `IDLE` / `RUNNING` / `ESTOP` / `LOW_BATT` / `FAULT` |
-| `faults` | string 配列 | 例 `["imu","enc_l"]`。異常がなければ空 |
-| `batt_v` | float [V] | 分圧抵抗から換算した電池電圧 |
+| `faults` | string 配列 | 例 `["imu","enc_l"]`。異常がなければ空。`motor` / `enc_l` / `enc_r`（ADC 範囲外）/ `enc_l_stall` / `enc_r_stall`（duty を出しても回転が検出されない。開ループで走行継続）/ `imu` |
+| `batt_v` | float [V] | 分圧抵抗から換算した電池電圧。未搭載・未計測の場合は `0.0` |
 | `us_front_m`, `us_rear_m` | float [m] または `null` | 超音波距離。エコーなし（範囲外）は `null` |
 | `imu` | `{ax,ay,az}` [m/s²], `{gx,gy,gz}` [rad/s] | ロボット座標系。ジャイロバイアス未補正の生値 |
 | `enc` | `{left_rad, right_rad, wl, wr}` | 車輪の累積回転角 [rad]（AS5600 の 12bit 角を unwrap）と推定角速度 [rad/s] |
@@ -136,7 +136,7 @@ Robot                                     Operator
 
 | 項目 | 値 | 備考 |
 |---|---|---|
-| 指令送信周期 (operator) | 20 Hz 以上推奨（最低 10 Hz） | 制御ループ周期で送る |
+| 指令送信周期 (operator) | 20 Hz 以上推奨（最低 10 Hz）。既定は 50 Hz＋観測時に即時（上限 100 Hz） | 制御ループ周期で送る |
 | ウォッチドッグ (robot) | 300 ms（`watchdog_ms`） | `cmd_vel`/`cmd_wheel` が途絶したらモータ停止し IDLE |
 | telemetry 周期 | 50 Hz（`telemetry_hz`） | |
 | hello 周期 | 1 Hz | |
@@ -152,7 +152,7 @@ Robot                                     Operator
 | `tread` | 0.090 | m | 左右車輪間距離（実効値）。同定で更新 |
 | `max_v` | 0.40 | m/s | |
 | `max_w` | 4.0 | rad/s | |
-| `accel_limit` | 1.0 | m/s² | 車輪目標速度の変化率制限 |
+| `accel_limit` | 2.0 | m/s² | 車輪目標速度の変化率制限（0.2 m/s まで 0.1 s。大きいほど応答が速いがスリップしやすい） |
 | `kp` | 0.02 | duty/(rad/s) | 車輪速度 PI |
 | `ki` | 0.4 | duty/rad | |
 | `kff` | 0.04 | duty/(rad/s) | フィードフォワード（≒ 1/K） |
@@ -165,6 +165,7 @@ Robot                                     Operator
 | `batt_div_ratio` | 2.0 | – | (R1+R2)/R2 |
 | `motor_dir_l`, `motor_dir_r` | 1 | ±1 | |
 | `enc_dir_l`, `enc_dir_r` | 1 | ±1 | |
+| `wheel_fb` | 1 | 0/1 | 1: エンコーダで車輪速度 PI、0: フィードフォワードのみの開ループ（エンコーダ無しでの暫定運用） |
 
 ## 8. 動作確認方法
 

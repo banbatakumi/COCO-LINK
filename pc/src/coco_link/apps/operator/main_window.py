@@ -4,7 +4,18 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer
 from PySide6.QtGui import QAction, QKeyEvent
-from PySide6.QtWidgets import QLabel, QMainWindow, QPushButton, QSplitter, QTabWidget, QToolBar, QWidget
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QPushButton,
+    QSplitter,
+    QTabWidget,
+    QToolBar,
+    QWidget,
+)
 
 from ...fleet.control_core import ControlCore
 from .field_view import OperatorFieldView
@@ -48,10 +59,9 @@ class OperatorWindow(QMainWindow):
         self.field.robot_selected.connect(self._select_robot)
         self.table.robot_selected.connect(self._select_robot)
         self.field.field_clicked.connect(core.field_click)
-        # キー入力はウィンドウ全体で拾う（入力欄にフォーカスがある時は除く）
+        # 姿勢認識やフィールドのフォーカスに依存せず、ウィンドウ内のどこからでも操作できる。
         self._key_filter = _KeyFilter(self)
-        self.field.installEventFilter(self._key_filter)
-        self.table.installEventFilter(self._key_filter)
+        QApplication.instance().installEventFilter(self._key_filter)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh)
@@ -137,6 +147,13 @@ class _KeyFilter(QObject):
         self.win = win
 
     def eventFilter(self, obj, event) -> bool:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, QLineEdit):
+            return False
+        if isinstance(focus, QAbstractSpinBox) and event.type() in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+            key = event.key() if isinstance(event, QKeyEvent) else None
+            if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                return False
         if event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
             if not event.isAutoRepeat():
                 return self.win.teleop.key_pressed(event.key())

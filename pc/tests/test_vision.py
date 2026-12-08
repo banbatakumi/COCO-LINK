@@ -33,6 +33,35 @@ def test_robot_poses(field_cfg, tilt):
         assert abs(wrap_angle(r.th - truth.th)) < math.radians(3)
 
 
+
+def _motion_blur(img: np.ndarray, length: int, angle: float) -> np.ndarray:
+    """露光中にロボットが length [px] 動いたときのモーションブラー."""
+    import cv2
+    k = np.zeros((length + 1, length + 1), np.float32)
+    c, dx, dy = length / 2, math.cos(angle) * length / 2, math.sin(angle) * length / 2
+    cv2.line(k, (round(c - dx), round(c - dy)), (round(c + dx), round(c + dy)), 1, 1)
+    return cv2.filter2D(img, -1, k / k.sum())
+
+
+def test_robot_detection_with_motion_blur(field_cfg):
+    """走行中のブラー（4 px ≒ 0.3 m/s × 露光 33 ms）でも大半のフレームで見失わず、別 ID と読み違えない."""
+    import cv2
+
+    from coco_link.vision.aruco_tracker import ArucoTracker
+    rng = np.random.default_rng(1)
+    tracker = ArucoTracker(field_cfg.aruco_dict)
+    hit = total = 0
+    for _ in range(15):
+        th = rng.uniform(-math.pi, math.pi)
+        robots = {i: Pose2D(0.5 + 0.5 * i, 1.0, th) for i in range(1, 5)}
+        img, _ = render(SyntheticScene(field_cfg=field_cfg, robots=robots, tilt=0.04, px_per_m=390), rng)
+        img = _motion_blur(img, 4, rng.uniform(0, math.pi))
+        ids = set(tracker.detect(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)))
+        assert ids <= set(robots) | set(field_cfg.corner_marker_ids)
+        hit += len(ids & set(robots))
+        total += len(robots)
+    assert hit / total >= 0.8
+
 def test_color_objects(field_cfg):
     img, _ = render(SyntheticScene(field_cfg=field_cfg, robots=ROBOTS, objects=OBJECTS, tilt=0.03))
     ws = VisionPipeline(field_cfg, marker_height=0.0).process(img).world
@@ -86,3 +115,54 @@ def test_publisher_reaches_operator(field_cfg):
         pub.close()
         wm.close()
         fleet.close()
+
+
+def test_estimate_marker_offset_from_spin():
+    import math
+
+    import numpy as np
+
+    from coco_link.vision.marker_offset import estimate_marker_offset, spin_windows
+
+    # 回転中心 (1.0, 1.0) でその場旋回、マーカーは前方 0.10 m・左 0.02 m
+    t = np.arange(0.0, 2.0, 1 / 30)
+    th = 1.5 * t
+    x = 1.0 + 0.10 * np.cos(th) - 0.02 * np.sin(th)
+    y = 1.0 + 0.10 * np.sin(th) + 0.02 * np.cos(th)
+    cmd_t = np.arange(0.0, 2.0, 0.05)
+    wins = spin_windows(cmd_t, np.zeros_like(cmd_t), np.full_like(cmd_t, 1.5), delay=0.0)
+    fits = estimate_marker_offset(t, np.column_stack([x, y, np.array([math.remainder(a, math.tau) for a in th])]), wins)
+    assert len(fits) == 1
+    assert fits[0].offset_x == pytest.approx(0.10, abs=1e-6)
+    assert fits[0].offset_y == pytest.approx(0.02, abs=1e-6)
+    assert (fits[0].center_x, fits[0].center_y) == pytest.approx((1.0, 1.0), abs=1e-6)
+
+
+def test_latest_frame_grabber_drops_stale_frames():
+    """処理が遅くても、溜まった古いフレームではなく最新の 1 枚を返し、同じフレームは 2 回返さない."""
+    import itertools
+    import time
+
+    from coco_link.vision.sources import LatestFrameGrabber
+
+    counter = itertools.count()
+
+    def fake_read():                    # 100 fps のカメラ
+        time.sleep(0.01)
+        return True, np.full((2, 2), next(counter), dtype=np.int64)
+
+    g = LatestFrameGrabber(fake_read)
+    try:
+        ok, f1, t1 = g.read()
+        assert ok
+        time.sleep(0.1)                 # 遅い処理の間に約 10 フレーム進む
+        ok, f2, t2 = g.read()
+        assert ok and int(f2[0, 0]) - int(f1[0, 0]) >= 5
+        assert time.monotonic() - t2 < 0.03     # 返したのは届いたばかりのフレーム
+        assert g.dropped >= 5
+        ok, f3, _ = g.read()
+        assert ok and int(f3[0, 0]) > int(f2[0, 0])
+    finally:
+        g.stop()
+    ok, _, _ = g.read(timeout=0.05)
+    assert not ok
