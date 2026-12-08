@@ -231,5 +231,6 @@ A\* の経路はマス目に沿ってカクカクしています。そこで **�
 | 全モード共通ナビゲーション | [`pc/src/coco_link/control/navigation.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/control/navigation.py) |
 | フォーメーション / 人追従 / 包囲 / 協調物資運搬モード | [`pc/src/coco_link/modes/`](https://github.com/banbatakumi/COCO-LINK/tree/main/pc/src/coco_link/modes) |
 | 遅延補償・推測航法 | [`pc/src/coco_link/fleet/world_model.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/fleet/world_model.py) |
-| 優先度の調停 | [`pc/src/coco_link/fleet/control_core.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/fleet/control_core.py) |
+| 優先度の調停・制御周期（観測が届いたら即時） | [`pc/src/coco_link/fleet/control_core.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/fleet/control_core.py) |
+| 遅延の内訳と対策 | [設計文書: 制御則 §10](../control.md#10-遅延の内訳と対策) |
 | 数式の詳細 | [設計文書: 制御則](../control.md) |

@@ -26,6 +26,12 @@
   cd pc
   python tools/mcap_to_csv.py logs/coco_20261007_120000.mcap
   ```
+- **通信・応答の遅延を集計**（RTT、cmd_vel 送信間隔、world_state 受信間隔・推定遅延、停止からの発進指令 → duty 出力 / 車輪回転開始）:
+  ```bash
+  cd pc
+  python tools/latency_report.py logs/coco_20261007_120000.mcap --robot 1
+  ```
+  時刻は operator 側の記録時刻なので、「指令 → 〜」には telemetry が戻る片道分（RTT/2 程度）が含まれる。
 - **Python から直接**:
   ```python
   from coco_link.datalog import read_mcap

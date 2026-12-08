@@ -117,4 +117,5 @@ $$
 | 色の検出 | [`pc/src/coco_link/vision/color_detector.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/vision/color_detector.py) |
 | マーカー取り付けずれの推定・補正 | [`pc/src/coco_link/vision/marker_offset.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/vision/marker_offset.py), [`pc/src/coco_link/fleet/world_model.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/fleet/world_model.py) |
 | 処理全体 | [`pc/src/coco_link/vision/pipeline.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/vision/pipeline.py) |
+| カメラ読み出し（最新フレームだけ処理） | [`pc/src/coco_link/vision/sources.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/src/coco_link/vision/sources.py) |
 | 使い方・設定 | [設計文書: ビジョン（技術）](../vision.md) |

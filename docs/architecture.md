@@ -89,7 +89,7 @@ flowchart TB
 
 - **ControlCore** は Qt から独立したスレッドで回る。タイマー（既定 50 Hz, `control_hz`）に加えて、
   `world_state` の受信と手動操作の変化でも次のタイマーを待たずに即座に回る（上限 `control_max_hz` = 100 Hz）。
-  新しい観測から指令送信までの待ちを無くすため（[control.md §遅延](control.md#遅延の内訳と対策)）。各周期で
+  新しい観測から指令送信までの待ちを無くすため（[control.md §遅延](control.md#10-遅延の内訳と対策)）。各周期で
   1. `WorldModel.snapshot()` で最新のビジョン情報＋テレメトリを取得
   2. 有効なコントローラ（Mode / SysIdRunner / Manual）の `step()` を呼んで各ロボットの `Command` を得る
   3. 優先順位で調停し、`FleetManager` 経由で送信

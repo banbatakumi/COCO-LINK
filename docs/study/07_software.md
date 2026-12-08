@@ -135,4 +135,5 @@ COCO-LINK では機能ごとにブランチを分け（`feature/sysid` など）
 | テスト | [`pc/tests/`](https://github.com/banbatakumi/COCO-LINK/tree/main/pc/tests) |
 | CI | [`.github/workflows/ci.yml`](https://github.com/banbatakumi/COCO-LINK/blob/main/.github/workflows/ci.yml) |
 | ログ | [設計文書: データロギング](../data_logging.md) |
+| 遅延の集計 | [`pc/tools/latency_report.py`](https://github.com/banbatakumi/COCO-LINK/blob/main/pc/tools/latency_report.py) |
 | Git の運用 | [設計文書: Git 運用](../git_workflow.md) |
