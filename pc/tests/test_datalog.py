@@ -37,3 +37,28 @@ def test_mcap_to_csv(tmp_path):
     text = (tmp_path / "csv" / "robot_2_telemetry.csv").read_text(encoding="utf-8-sig")
     assert "imu.gz" in text.splitlines()[0]
     assert len(text.strip().splitlines()) == 4
+
+
+def test_latency_analyze():
+    from coco_link.datalog.latency import analyze
+
+    def tel(wl, duty):
+        return {"enc": {"wl": wl, "wr": wl}, "applied": {"left": duty, "right": duty}}
+
+    recs = [
+        ("/robot/1/cmd/ping", 0.000, {"nonce": 7}),
+        ("/robot/1/pong", 0.008, {"nonce": 7}),
+        ("/robot/1/cmd/cmd_vel", 1.000, {"vx": 0.0, "wz": 0.0}),
+        ("/robot/1/telemetry", 1.010, tel(0.0, 0.0)),
+        ("/robot/1/cmd/cmd_vel", 1.020, {"vx": 0.1, "wz": 0.0}),     # 停止から発進
+        ("/robot/1/telemetry", 1.035, tel(0.0, 0.3)),
+        ("/robot/1/telemetry", 1.080, tel(3.0, 0.3)),
+        ("/vision/world_state", 1.100, {"latency_ms": 60.0, "robots": []}),
+        ("/vision/world_state", 1.133, {"latency_ms": 62.0, "robots": []}),
+    ]
+    st = analyze(recs, 1)
+    assert st.rtt_ms == [8.0]
+    assert [round(v) for v in st.to_applied_ms] == [15]
+    assert [round(v) for v in st.to_motion_ms] == [60]
+    assert st.vision_latency_ms == [60.0, 62.0]
+    assert [round(v) for v in st.vision_interval_ms] == [33]
