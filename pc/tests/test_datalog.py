@@ -42,8 +42,11 @@ def test_mcap_to_csv(tmp_path):
 def test_latency_analyze():
     from coco_link.datalog.latency import analyze
 
-    def tel(wl, duty):
-        return {"enc": {"wl": wl, "wr": wl}, "applied": {"left": duty, "right": duty}}
+    def tel(wl, duty, robot_t_ms=None):
+        d = {"enc": {"wl": wl, "wr": wl}, "applied": {"left": duty, "right": duty}, "rssi": -60}
+        if robot_t_ms is not None:
+            d["robot_t_ms"] = robot_t_ms
+        return d
 
     recs = [
         ("/robot/1/cmd/ping", 0.000, {"nonce": 7}),
@@ -62,3 +65,18 @@ def test_latency_analyze():
     assert [round(v) for v in st.to_motion_ms] == [60]
     assert st.vision_latency_ms == [60.0, 62.0]
     assert [round(v) for v in st.vision_interval_ms] == [33]
+    assert st.rssi_dbm == [-60.0] * 3
+
+
+def test_latency_telemetry_loss_and_jitter():
+    from coco_link.datalog.latency import analyze
+
+    # ロボット時刻 20 ms ごとに 10 個送信し 2 個が欠落、最後の 1 個は 30 ms 余分に遅れて届く
+    sent = [1000 + 20 * k for k in range(10)]
+    got = [rt for rt in sent if rt not in (1040, 1100)]
+    recs = [("/robot/1/telemetry", 100.0 + rt / 1000.0 + (0.030 if rt == got[-1] else 0.0),
+             {"enc": {}, "applied": {}, "rssi": -80, "robot_t_ms": rt}) for rt in got]
+    st = analyze(recs, 1)
+    assert st.telemetry_rx == 8 and st.telemetry_expected == 10
+    assert abs(st.telemetry_loss - 0.2) < 1e-9
+    assert [round(v) for v in st.owd_var_ms] == [0] * 7 + [30]

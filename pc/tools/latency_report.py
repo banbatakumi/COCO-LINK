@@ -13,6 +13,8 @@ import argparse
 import sys
 from pathlib import Path
 
+import numpy as np
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from coco_link.datalog import read_mcap  # noqa: E402
@@ -36,7 +38,16 @@ def main(argv: list[str] | None = None) -> int:
     ]
     for name, vals in rows:
         print(f"{name:<28s} {summarize(vals)}")
+    print(f"{'片道遅延の揺らぎ (telemetry)':<28s} {summarize(st.owd_var_ms)}")
+    print(f"{'RSSI':<28s} {summarize(st.rssi_dbm, 'dBm')}")
+    loss = st.telemetry_loss
+    if loss is not None:
+        print(f"{'telemetry 損失率(推定)':<28s} {loss * 100:5.1f} %  ({st.telemetry_rx}/{st.telemetry_expected})")
     print("\n※「発進指令 → 〜」は telemetry が戻る片道分を含む（RTT/2 が目安）。")
+    print("※ 片道遅延の揺らぎは、最も速く届いた telemetry を 0 とした遅れ（ロボットと PC の時計は合わせていない）。")
+    if st.rssi_dbm and float(np.median(st.rssi_dbm)) < -75:
+        print("！ RSSI が弱い（-75 dBm 未満）。再送・損失で遅延が大きく揺らぐ。アンテナの取り付けとルーターとの距離を確認"
+              "（firmware/README.md「通信遅延を小さくするネットワーク構成」）。")
     return 0
 
 
