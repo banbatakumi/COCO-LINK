@@ -9,9 +9,9 @@
 |---|---|---|
 | `/robot/<id>/telemetry` | テレメトリ（`robot_t_ms` = ロボット時計付き） | 50 Hz |
 | `/robot/<id>/hello`, `params`, `pong`, `sim_truth` | ロボットからのその他メッセージ | 随時 |
-| `/robot/<id>/cmd/<type>` | operator → ロボットの全指令（cmd_vel, set_led, ...） | 20 Hz |
+| `/robot/<id>/cmd/<type>` | operator → ロボットの全指令（cmd_vel, set_led, ...） | 50〜100 Hz |
 | `/vision/world_state` | ビジョン | 30 Hz |
-| `/core/state` | 制御周期ごとの推定姿勢・姿勢源・指令・目標・目標誤差・モード | 20 Hz |
+| `/core/state` | 制御周期ごとの推定姿勢・姿勢源・指令・目標・目標誤差・モード | 50〜100 Hz |
 | `/core/event` | モード開始/停止/パラメータ変更・E-STOP | 随時 |
 
 エンコーディングは JSON（スキーマは JSON Schema。dataclass の型ヒントから自動生成）。

@@ -151,3 +151,40 @@ def test_marker_offset_converted_to_rotation_center():
     c = marker_to_center(Pose2D(1.0, 1.0, math.pi / 2), params)   # 上向き: マーカーは中心の 0.1 m 上
     assert (c.x, c.y, c.th) == pytest.approx((1.0, 0.9, math.pi / 2), abs=1e-9)
     assert marker_to_center(Pose2D(1.0, 1.0, 0.3), RobotParams()) == Pose2D(1.0, 1.0, 0.3)
+
+
+def test_control_loop_wakes_on_events():
+    """タイマー周期を待たずに world_state 受信・手動操作で即 tick し、上限レートは守る."""
+    from coco_link.net.udp import UdpEndpoint
+
+    net = NetworkConfig(bind_host="127.0.0.1", operator_robot_port=0, operator_vision_port=0,
+                        control_hz=2.0, control_max_hz=50.0)    # タイマーは 0.5 s ごと
+    core = ControlCore(net)
+    ticks: list[float] = []
+    core.tick_listeners.append(lambda _s: ticks.append(time.monotonic()))
+    core.start()
+    tx = UdpEndpoint("vision", "127.0.0.1", 0).start()
+    try:
+        assert wait_until(lambda: len(ticks) >= 1)
+        time.sleep(0.1)
+        # world_state を受けたら次のタイマー（最大 0.5 s 後）を待たずに回る
+        n, t_send = len(ticks), time.monotonic()
+        tx.send(m.WorldState(), ("127.0.0.1", core.world_model.endpoint.port))
+        assert wait_until(lambda: len(ticks) > n, timeout=0.3)
+        assert ticks[n] - t_send < 0.1
+        time.sleep(0.1)
+        # 手動操作でも即時に回る
+        n, t_send = len(ticks), time.monotonic()
+        core.set_manual(1, 0.1, 0.0)
+        assert wait_until(lambda: len(ticks) > n, timeout=0.3)
+        assert ticks[n] - t_send < 0.1
+        # イベントが連続しても control_max_hz (50 Hz) を超えない
+        n, t0 = len(ticks), time.monotonic()
+        while time.monotonic() - t0 < 0.5:
+            core.wake()
+            time.sleep(0.002)
+        rate = (len(ticks) - n) / 0.5
+        assert 20 < rate <= 55
+    finally:
+        tx.close()
+        core.close()

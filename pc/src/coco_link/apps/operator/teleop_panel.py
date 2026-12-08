@@ -114,6 +114,7 @@ class TeleopPanel(QWidget):
         lay.addWidget(params)
         lay.addStretch(1)
 
+        self._driving = False
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._drive)
         self.timer.start(50)
@@ -204,8 +205,13 @@ class TeleopPanel(QWidget):
             if p and p.params:
                 self.params_label.setText("  ".join(f"{k}={v:g}" for k, v in sorted(p.params.items())))
         if not self.enable.isChecked() or self.robot_id is None or not self.keys:
+            if self._driving and self.robot_id is not None:
+                # キーを離した瞬間に停止指令を出す（MANUAL_TIMEOUT_S の失効を待たない）
+                self.core.set_manual(self.robot_id, 0.0, 0.0)
+            self._driving = False
             self.drive_status.setText("停止")
             return
+        self._driving = True
         K = Qt.Key
         k = self.keys
         if K.Key_Space in k:

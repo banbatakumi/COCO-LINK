@@ -6,7 +6,7 @@
 階層は次のとおり。
 
 ```
-上位制御 (PC, 20 Hz)                     下位制御 (ESP32, 100 Hz)
+上位制御 (PC, 50 Hz+観測時)              下位制御 (ESP32, 100 Hz)
 ┌───────────────────────────────┐        ┌──────────────────────────┐
 │ モード: 隊形生成/割当, 軌跡追従 │ (v,ω) │ 逆運動学 → 車輪速度 PI     │ duty
 │ 姿勢制御: 極座標FB / Pure Pursuit├──────▶│ + FF + 不感帯/電圧補償    ├──▶ モータ
@@ -310,7 +310,20 @@ A* の点列は格子に沿ってカクカクしているので、見通しの�
 
 発展課題: カルマンフィルタ（EKF）でビジョン・エンコーダ・ジャイロを融合すると、ノイズと遅延に一層強くなる。
 
-## 10. 参考文献
+## 10. 遅延の内訳と対策
+
+ループの中の遅れ（むだ時間）は追従を遅くし、ゲインを上げると振動の原因になる。
+「カメラで観測 → PC で指令計算 → UDP → ESP32 → 車輪」の各段で次のように減らしている。
+測定は `pc/tools/latency_report.py`（MCAP ログから RTT・指令→応答の時間・ビジョン遅延を集計）。
+
+| 段 | 遅れの原因 | 対策 |
+|---|---|---|
+| 上位制御 | タイマー周期を待つ間に観測が古くなる（20 Hz だと平均 25 ms・最大 50 ms） | `world_state` 受信・手動操作の変化で即 tick（上限 `control_max_hz`）、タイマーは 50 Hz（`fleet/control_core.py`） |
+| 手動操作 | キーを離しても 0.3 s の失効まで走り続ける | 離した瞬間に停止指令（`apps/operator/teleop_panel.py`） |
+
+tick の間隔は一定でないので、モードや同定は引数の `dt`（実測の経過時間）を使う。
+
+## 11. 参考文献
 
 1. R. Siegwart, I. Nourbakhsh, D. Scaramuzza, *Introduction to Autonomous Mobile Robots*, 2nd ed., MIT Press, 2011.
 2. Y. Kanayama et al., "A stable tracking control method for an autonomous mobile robot," ICRA, 1990.

@@ -136,7 +136,7 @@ Robot                                     Operator
 
 | 項目 | 値 | 備考 |
 |---|---|---|
-| 指令送信周期 (operator) | 20 Hz 以上推奨（最低 10 Hz） | 制御ループ周期で送る |
+| 指令送信周期 (operator) | 20 Hz 以上推奨（最低 10 Hz）。既定は 50 Hz＋観測時に即時（上限 100 Hz） | 制御ループ周期で送る |
 | ウォッチドッグ (robot) | 300 ms（`watchdog_ms`） | `cmd_vel`/`cmd_wheel` が途絶したらモータ停止し IDLE |
 | telemetry 周期 | 50 Hz（`telemetry_hz`） | |
 | hello 周期 | 1 Hz | |

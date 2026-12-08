@@ -54,7 +54,7 @@ class SpinMode(Mode):
 | メソッド | 呼ばれるとき |
 |---|---|
 | `on_start(world)` | 開始時 |
-| `step(world, dt)` | 制御周期（既定 20 Hz）ごと |
+| `step(world, dt)` | 制御周期ごと（50 Hz＋観測時。`dt` は一定でないので必ず引数を使う） |
 | `navigation_targets(world)` | 経路計画で向かうロボットごとの目標点（任意） |
 | `navigation_speeds(world)` | 経路追従中の巡航速度 [m/s]（任意。省略時 0.20 m/s） |
 | `run(world, dt)` | 制御周期の入口。`step()` に共通ナビゲーションを足す（通常は実装しない） |

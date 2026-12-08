@@ -56,7 +56,8 @@ class NetworkConfig:
     operator_vision_port: int = 50001
     robot_port: int = 50100             # 実機の受信ポート。仮想ロボットは robot_port + id
     bind_host: str = "0.0.0.0"
-    control_hz: float = 20.0
+    control_hz: float = 50.0            # 上位制御の周期（ビジョンも手動操作も来ないときのタイマー）
+    control_max_hz: float = 100.0       # ビジョン受信・手動操作で即時に回すときの上限
     disconnect_timeout_s: float = 2.0
 
     @classmethod

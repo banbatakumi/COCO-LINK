@@ -78,7 +78,7 @@ flowchart TB
     UDP1[UdpEndpoint :50000] --> FM[FleetManager<br/>RobotProxy × N]
     UDP2[UdpEndpoint :50001] --> WM[WorldModel]
     FM --> WM
-    WM --> CC[ControlCore<br/>専用スレッド 20 Hz]
+    WM --> CC[ControlCore<br/>専用スレッド 50 Hz＋観測時に即時]
     CC -->|step| MODE[現在の Mode]
     CC -->|step| SYSID[SysIdRunner]
     CC -->|Command| ARB[指令調停<br/>E-STOP > Manual > SysID > Mode]
@@ -87,7 +87,9 @@ flowchart TB
     CC -->|snapshot| GUI[Qt GUI 30 Hz 描画]
 ```
 
-- **ControlCore** は Qt から独立したスレッドで固定周期 (既定 20 Hz) で回る。各周期で
+- **ControlCore** は Qt から独立したスレッドで回る。タイマー（既定 50 Hz, `control_hz`）に加えて、
+  `world_state` の受信と手動操作の変化でも次のタイマーを待たずに即座に回る（上限 `control_max_hz` = 100 Hz）。
+  新しい観測から指令送信までの待ちを無くすため（[control.md §遅延](control.md#遅延の内訳と対策)）。各周期で
   1. `WorldModel.snapshot()` で最新のビジョン情報＋テレメトリを取得
   2. 有効なコントローラ（Mode / SysIdRunner / Manual）の `step()` を呼んで各ロボットの `Command` を得る
   3. 優先順位で調停し、`FleetManager` 経由で送信
@@ -125,7 +127,7 @@ Camera/VideoFile → ArUco検出 → 床面ホモグラフィ(四隅マーカー
 | プロセス | スレッド | 周期 |
 |---|---|---|
 | operator | Qt メイン（描画） | 30 Hz |
-| | ControlCore | 20 Hz（設定可） |
+| | ControlCore | 50 Hz＋world_state 受信・手動操作で即時（上限 100 Hz） |
 | | UDP 受信 ×2 | イベント駆動 |
 | simulator | Qt メイン（描画） | 30–60 Hz |
 | | SimEngine | 200 Hz 物理 / 50 Hz テレメトリ / 30 Hz ビジョン |
