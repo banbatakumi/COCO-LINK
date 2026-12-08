@@ -833,6 +833,13 @@ void updateWifi(uint32_t now_ms) {
     if (!wifi_online) {
       Serial.printf("Wi-Fi接続: %s\n", WiFi.localIP().toString().c_str());
       wifi_online = true;
+      // 省電力（モデムスリープ）は受信を DTIM 間隔（100 ms 単位）まで遅らせるので、接続後にも明示的に切る。
+      // setSleep(false) は begin() 前の設定で、再接続後に効いているかをここで確かめる。
+      esp_wifi_set_ps(WIFI_PS_NONE);
+      wifi_ps_type_t ps_type = WIFI_PS_MIN_MODEM;
+      esp_wifi_get_ps(&ps_type);
+      Serial.printf("Wi-Fi省電力: %s, RSSI %d dBm, ch %d\n", ps_type == WIFI_PS_NONE ? "無効" : "有効(遅延の原因)",
+                    WiFi.RSSI(), WiFi.channel());
     }
     return;
   }
