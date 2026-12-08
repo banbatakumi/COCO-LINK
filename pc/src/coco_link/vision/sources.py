@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
+from collections.abc import Callable
 
 import cv2
 import numpy as np
@@ -15,8 +17,60 @@ from .synthetic import SyntheticScene, render
 log = logging.getLogger(__name__)
 
 
+class LatestFrameGrabber:
+    """別スレッドでフレームを読み続け、最新の 1 枚だけを保持する.
+
+    処理（ArUco 検出など）がフレーム間隔より遅いと、ドライバ内のバッファに古いフレームが溜まり、
+    次に読む 1 枚が数フレーム前のものになる。`CAP_PROP_BUFFERSIZE=1` は AVFoundation (macOS) や
+    MSMF (Windows) では効かないことが多いので、読み出しを処理から切り離して常に最新だけを渡す。
+    取得時刻はフレームが届いた直後に記録する（処理待ちの時間を遅延推定に含めるため）。
+    """
+
+    def __init__(self, read_fn: Callable[[], tuple[bool, np.ndarray | None]], name: str = "grab"):
+        self._read_fn = read_fn
+        self._cond = threading.Condition()
+        self._frame: np.ndarray | None = None
+        self._t = 0.0
+        self._seq = 0           # 読めたフレームの通し番号
+        self._taken = 0         # read() で渡した最後の番号
+        self.dropped = 0        # 処理が追いつかず捨てたフレーム数
+        self._running = True
+        self._thread = threading.Thread(target=self._loop, name=name, daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while self._running:
+            ok, frame = self._read_fn()
+            t = time.monotonic()
+            if not ok or frame is None:
+                time.sleep(0.01)
+                continue
+            with self._cond:
+                if self._seq > self._taken:
+                    self.dropped += 1
+                self._frame, self._t = frame, t
+                self._seq += 1
+                self._cond.notify_all()
+
+    def read(self, timeout: float = 1.0) -> tuple[bool, np.ndarray | None, float]:
+        """まだ渡していない最新フレームを返す（無ければ届くまで待つ）. 同じフレームは 2 回返さない."""
+        with self._cond:
+            if not self._cond.wait_for(lambda: self._seq > self._taken or not self._running, timeout):
+                return False, None, time.monotonic()
+            if not self._running or self._seq <= self._taken:
+                return False, None, time.monotonic()
+            self._taken = self._seq
+            return True, self._frame, self._t
+
+    def stop(self) -> None:
+        self._running = False
+        with self._cond:
+            self._cond.notify_all()
+        self._thread.join(timeout=2.0)
+
+
 class CameraSource:
-    """USB カメラ.
+    """USB カメラ（読み出しは LatestFrameGrabber で別スレッド化）.
 
     走行中のロボットを見失う主因はモーションブラー（docs/vision.md §4.1）。
     - MJPG: 多くの USB カメラは非圧縮 (YUYV) だと 720p で 10 fps 程度に落ち、露光が長くなる
@@ -42,12 +96,13 @@ class CameraSource:
                  self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT), self.cap.get(cv2.CAP_PROP_FPS),
                  self.cap.get(cv2.CAP_PROP_EXPOSURE))
         self.name = f"camera {index}"
+        self.grabber = LatestFrameGrabber(self.cap.read, name=f"grab-camera{index}")
 
     def read(self) -> tuple[bool, np.ndarray | None, float]:
-        ok, frame = self.cap.read()
-        return ok, frame, time.monotonic()
+        return self.grabber.read()
 
     def release(self) -> None:
+        self.grabber.stop()
         self.cap.release()
 
 

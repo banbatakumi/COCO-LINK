@@ -136,3 +136,33 @@ def test_estimate_marker_offset_from_spin():
     assert fits[0].offset_x == pytest.approx(0.10, abs=1e-6)
     assert fits[0].offset_y == pytest.approx(0.02, abs=1e-6)
     assert (fits[0].center_x, fits[0].center_y) == pytest.approx((1.0, 1.0), abs=1e-6)
+
+
+def test_latest_frame_grabber_drops_stale_frames():
+    """処理が遅くても、溜まった古いフレームではなく最新の 1 枚を返し、同じフレームは 2 回返さない."""
+    import itertools
+    import time
+
+    from coco_link.vision.sources import LatestFrameGrabber
+
+    counter = itertools.count()
+
+    def fake_read():                    # 100 fps のカメラ
+        time.sleep(0.01)
+        return True, np.full((2, 2), next(counter), dtype=np.int64)
+
+    g = LatestFrameGrabber(fake_read)
+    try:
+        ok, f1, t1 = g.read()
+        assert ok
+        time.sleep(0.1)                 # 遅い処理の間に約 10 フレーム進む
+        ok, f2, t2 = g.read()
+        assert ok and int(f2[0, 0]) - int(f1[0, 0]) >= 5
+        assert time.monotonic() - t2 < 0.03     # 返したのは届いたばかりのフレーム
+        assert g.dropped >= 5
+        ok, f3, _ = g.read()
+        assert ok and int(f3[0, 0]) > int(f2[0, 0])
+    finally:
+        g.stop()
+    ok, _, _ = g.read(timeout=0.05)
+    assert not ok

@@ -28,6 +28,8 @@ def parse_args(argv=None):
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--exposure", type=float,
                     help="露光を固定する（自動露光を切る）。値はバックエンド依存: Windows は -7 ≈ 8 ms、Linux は 80 = 8 ms")
+    ap.add_argument("--camera-latency-ms", type=float, default=50.0,
+                    help="カメラ固有の遅延（露光〜PC に届くまで）[ms]。実測値を入れる (docs/vision.md)")
     ap.add_argument("--operator-host", help="operator の IP（既定は config/network.yaml）")
     ap.add_argument("--no-send", action="store_true", help="operator へ送らない")
     ap.add_argument("--quit-after", type=float, help="指定秒数後に終了（テスト用）")
@@ -51,7 +53,8 @@ def main(argv=None) -> int:
         net.operator_host = args.operator_host
     field = FieldConfig.load()
     calib = FieldCalibration.load()
-    pipeline = VisionPipeline(field, calib, marker_height=0.0 if args.camera is None and not args.video else 0.08)
+    pipeline = VisionPipeline(field, calib, marker_height=0.0 if args.camera is None and not args.video else 0.08,
+                              camera_latency_ms=args.camera_latency_ms)
     worker = VisionWorker(make_source(args), pipeline, None if args.no_send else VisionPublisher(net)).start()
 
     from ..common.app import create_app, run_for
