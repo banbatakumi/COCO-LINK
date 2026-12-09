@@ -478,6 +478,23 @@ bool feedbackEnabled() {
   return params.wheel_fb >= 0.5F && !wheel_controllers[0].stalled && !wheel_controllers[1].stalled;
 }
 
+// 指令の種類が変わるとき、加速度制限後の目標と PI を「いまの推定角速度」で初期化する（spec §5.3）。
+// cmd_wheel の間は目標と PI が更新されないので、初期化しないと cmd_vel/stop/ウォッチドッグへ
+// 切り替えた直後に古い目標速度からランプが始まり、止まるはずが急発進する。
+// 開ループ（wheel_fb=0 または固着中）では推定角速度を信用できないので 0 から始める。
+void switchControlMode(ControlMode mode) {
+  if (mode == control_mode) return;
+  control_mode = mode;
+  const bool feedback = feedbackEnabled();
+  for (size_t i = 0; i < 2; ++i) {
+    const float omega = feedback ? encoders[i].omega : 0;
+    wheel_target[i] = omega;
+    wheel_controllers[i].integral = 0;
+    wheel_controllers[i].ref_filtered = omega;
+    wheel_controllers[i].stall_since_ms = 0;
+  }
+}
+
 // 大きな duty なのに角速度がほぼ 0 の状態が続いたらエンコーダ固着と判定する（spec §5.3）。
 void updateStallDetection(size_t index, float output) {
   auto& controller = wheel_controllers[index];
@@ -559,7 +576,7 @@ void updateState() {
   if (state == RobotState::RUNNING &&
       static_cast<uint32_t>(millis() - last_command_ms) > static_cast<uint32_t>(params.watchdog_ms)) {
     state = RobotState::IDLE;
-    control_mode = ControlMode::VELOCITY;
+    switchControlMode(ControlMode::VELOCITY);
     cmd_vx = 0;
     cmd_wz = 0;
   }
@@ -748,19 +765,19 @@ void handleMessage(JsonDocument& doc, const IPAddress& from_ip, uint16_t from_po
     }
     if (state != RobotState::IDLE && state != RobotState::RUNNING) return;
     if (strcmp(type, "stop") == 0) {
-      control_mode = ControlMode::VELOCITY;
+      switchControlMode(ControlMode::VELOCITY);
       cmd_vx = 0;
       cmd_wz = 0;
       last_command_ms = millis();
       state = RobotState::IDLE;
     } else if (strcmp(type, "cmd_vel") == 0) {
-      control_mode = ControlMode::VELOCITY;
+      switchControlMode(ControlMode::VELOCITY);
       cmd_vx = doc["vx"] | 0.0F;
       cmd_wz = doc["wz"] | 0.0F;
       last_command_ms = millis();
       state = RobotState::RUNNING;
     } else if (strcmp(type, "cmd_wheel") == 0) {
-      control_mode = ControlMode::WHEEL;
+      switchControlMode(ControlMode::WHEEL);
       cmd_duty[0] = clampf(doc["left"] | 0.0F, -1, 1);
       cmd_duty[1] = clampf(doc["right"] | 0.0F, -1, 1);
       last_command_ms = millis();
