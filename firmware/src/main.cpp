@@ -18,6 +18,11 @@ constexpr float PI_F = 3.14159265358979323846F;
 constexpr float G_M_S2 = 9.80665F;
 constexpr float ENCODER_COUNTS = 4096.0F;
 constexpr float VELOCITY_LPF_ALPHA = 0.3F;
+// 換算範囲の端に張り付いている間（ADC の頭打ちなどで角度が読めない区間）は角速度を保持する（spec §5.1）
+constexpr int16_t ENC_EDGE_RAW = 40;           // 端とみなす幅 [count]（約 1%）
+constexpr int16_t ENC_CLIP_MAX_STEP = 10;      // 端でこれ以下しか動かなければ「張り付き」[count/周期]
+constexpr float ENC_LEARN_MIN_SPAN_MV = 1000;  // 観測範囲がこれ未満の間は既定の 10〜90% で換算する
+constexpr uint32_t ENC_CLIP_HOLD_MS = 300;
 constexpr float STOP_W_EPS = 0.05F;
 constexpr float DEFAULT_BATTERY_V = 4.8F;
 constexpr size_t MAX_DATAGRAM = 1400;
@@ -71,6 +76,10 @@ struct EncoderData {
   int32_t count = 0;
   int16_t prev_raw = -1;
   bool fault = false;
+  float min_mv = 0;  // 観測した電圧の最小・最大（min_mv > max_mv は未観測）
+  float max_mv = -1;
+  bool clipped = false;           // 換算範囲の端で値が動いていない
+  uint32_t clip_since_ms = 0;     // clipped になった時刻（0 = 張り付いていない）
 };
 
 struct WheelController {
@@ -443,15 +452,29 @@ bool readImu() {
 
 bool readEncoder(EncoderData& encoder, uint8_t pin, float direction) {
   const uint16_t millivolts = analogReadMilliVolts(pin);
-  const float min_mv = config::AS5600_SUPPLY_MV * config::AS5600_MIN_RATIO;
-  const float max_mv = config::AS5600_SUPPLY_MV * config::AS5600_MAX_RATIO;
   if (millivolts < 100 || millivolts > config::AS5600_SUPPLY_MV - 100) {
     encoder.fault = true;
     return false;
   }
   encoder.fault = false;
-  const float scaled = clampf((millivolts - min_mv) / (max_mv - min_mv), 0, 1);
+  // 換算範囲の自動学習: 観測した電圧の最小〜最大を 0〜4095 に割り当てる（0〜100% 出力設定や ADC の頭打ちに追従）。
+  // 1 回転して観測範囲が十分広がるまでは既定の 10〜90% を使う
+  if (encoder.min_mv > encoder.max_mv) {
+    encoder.min_mv = encoder.max_mv = millivolts;
+  } else {
+    encoder.min_mv = fminf(encoder.min_mv, millivolts);
+    encoder.max_mv = fmaxf(encoder.max_mv, millivolts);
+  }
+  float lo = config::AS5600_SUPPLY_MV * config::AS5600_MIN_RATIO;
+  float hi = config::AS5600_SUPPLY_MV * config::AS5600_MAX_RATIO;
+  if (encoder.max_mv - encoder.min_mv >= ENC_LEARN_MIN_SPAN_MV) {
+    lo = encoder.min_mv;
+    hi = encoder.max_mv;
+  }
+  const float scaled = clampf((millivolts - lo) / (hi - lo), 0, 1);
   const int16_t raw = static_cast<int16_t>(lroundf(scaled * (ENCODER_COUNTS - 1)));
+  const bool at_edge = raw <= ENC_EDGE_RAW || raw >= static_cast<int16_t>(ENCODER_COUNTS) - 1 - ENC_EDGE_RAW;
+  encoder.clipped = encoder.prev_raw >= 0 && at_edge && abs(raw - encoder.prev_raw) <= ENC_CLIP_MAX_STEP;
   if (encoder.prev_raw >= 0) {
     int16_t delta = raw - encoder.prev_raw;
     if (delta > 2047) delta -= 4096;
@@ -467,7 +490,17 @@ void updateEncoders(float dt) {
   const float previous_theta[2] = {encoders[0].theta, encoders[1].theta};
   readEncoder(encoders[0], config::PIN_ENC_LEFT, params.enc_dir_l);
   readEncoder(encoders[1], config::PIN_ENC_RIGHT, params.enc_dir_r);
+  const uint32_t now = millis();
   for (size_t i = 0; i < 2; ++i) {
+    EncoderData& encoder = encoders[i];
+    if (!encoder.clipped) {
+      encoder.clip_since_ms = 0;
+    } else if (encoder.clip_since_ms == 0) {
+      encoder.clip_since_ms = now == 0 ? 1 : now;
+    }
+    if (encoder.clip_since_ms != 0 && static_cast<uint32_t>(now - encoder.clip_since_ms) < ENC_CLIP_HOLD_MS) {
+      continue;  // 角度が読めない区間: 直前の角速度を保持（0 に落とすと PI が誤って加速する）
+    }
     const float raw_velocity = dt > 0 ? (encoders[i].theta - previous_theta[i]) / dt : 0;
     encoders[i].filtered_omega += VELOCITY_LPF_ALPHA * (raw_velocity - encoders[i].filtered_omega);
     encoders[i].omega = encoders[i].filtered_omega;
@@ -993,8 +1026,9 @@ void handleSerialLine(String line) {
     const uint8_t pins[2] = {config::PIN_ENC_LEFT, config::PIN_ENC_RIGHT};
     const char* names[2] = {"L", "R"};
     for (size_t i = 0; i < 2; ++i) {
-      Serial.printf("enc_%s mv=%u raw=%d count=%ld theta=%.4f omega=%.3f fault=%d stall=%d\n",
-                    names[i], analogReadMilliVolts(pins[i]), encoders[i].prev_raw,
+      Serial.printf("enc_%s mv=%u range=%.0f-%.0f raw=%d count=%ld theta=%.4f omega=%.3f fault=%d stall=%d\n",
+                    names[i], analogReadMilliVolts(pins[i]), encoders[i].min_mv, encoders[i].max_mv,
+                    encoders[i].prev_raw,
                     static_cast<long>(encoders[i].count), encoders[i].theta, encoders[i].omega,
                     encoders[i].fault ? 1 : 0, wheel_controllers[i].stalled ? 1 : 0);
     }

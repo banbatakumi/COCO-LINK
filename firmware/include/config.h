@@ -31,6 +31,8 @@ constexpr uint8_t AS5600_ANGLE_BITS = 12;
 constexpr float AS5600_SUPPLY_MV = 3300.0F;
 constexpr float AS5600_MIN_RATIO = 0.10F;
 constexpr float AS5600_MAX_RATIO = 0.90F;
+// 実機の出力範囲が上と違っても読めるよう、観測した mV の最小・最大で換算範囲を広げる（spec §5.1）。
+// 上の 10〜90% は学習の初期値。
 
 constexpr char FIRMWARE_VERSION[] = "xiao-c3-1.0.0";
 

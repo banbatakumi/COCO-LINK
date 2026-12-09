@@ -251,3 +251,21 @@ def test_wheel_to_vel_starts_from_current_speed():
     fw.handle_message(m.CmdVel(vx=0.0, wz=0.0))
     run(fw, plant, 0.2)
     assert max(abs(fw.applied[0]), abs(fw.applied[1])) < 0.05
+
+
+def _feed_raw(fw: FirmwareModel, raws):
+    for raw in raws:
+        fw.tick(DT, SensorInputs(enc_raw_l=raw, enc_raw_r=raw, batt_adc_v=2.4))
+
+
+def test_encoder_clip_holds_omega():
+    """換算範囲の端に張り付いている間は角速度を保持し、長く続いたら 0 へ落とす (spec §5.1)."""
+    fw, _ = make()
+    step = 40                                   # 40 count / 10 ms ≒ 6.1 rad/s
+    _feed_raw(fw, [(2000 + step * k) % ENC_COUNTS for k in range(52)])   # 4040 まで定速
+    w = fw._omega[0]
+    assert w == pytest.approx(step * 2 * math.pi / ENC_COUNTS / DT, rel=0.05)
+    _feed_raw(fw, [ENC_COUNTS - 1] * 10)        # 100 ms 張り付き
+    assert fw._omega[0] == pytest.approx(w, rel=0.15)   # 張り付く直前の 1 周期分の差だけ
+    _feed_raw(fw, [ENC_COUNTS - 1] * 40)        # 合計 500 ms: 保持をやめて減衰
+    assert abs(fw._omega[0]) < 0.2 * w
