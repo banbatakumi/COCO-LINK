@@ -10,4 +10,5 @@ pip install -e ".[dev]"
 ruff check . && pytest
 coco-sim --scenario scenarios/demo_formation.yaml
 coco-operator
+coco-launcher        # 上の各アプリをボタンで起動・停止するランチャー
 ```

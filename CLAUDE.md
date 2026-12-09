@@ -24,6 +24,7 @@ pip install -e ".[dev]"     # 初回（venv 推奨）
 ruff check . && pytest      # コミット前に必ず（CI と同じ）
 coco-sim --scenario scenarios/demo_formation.yaml   # 別ターミナルで
 coco-operator
+coco-launcher        # 各アプリをボタンで起動・停止するランチャー（任意）
 ```
 
 PC 側のコマンドは **すべて `pc/` で実行する**（`config/`・`scenarios/` は `pc/` からの相対パス）。

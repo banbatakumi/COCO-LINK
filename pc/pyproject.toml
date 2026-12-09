@@ -28,6 +28,7 @@ dev = ["pytest>=8", "ruff>=0.5"]
 coco-operator = "coco_link.apps.operator.__main__:main"
 coco-sim = "coco_link.apps.simulator.__main__:main"
 coco-vision = "coco_link.apps.vision.__main__:main"
+coco-launcher = "coco_link.apps.launcher.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
