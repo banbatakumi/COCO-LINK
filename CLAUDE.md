@@ -8,7 +8,7 @@
 | ディレクトリ | 中身 | 詳しいガイド |
 |---|---|---|
 | `pc/` | PC 側ソフト（Python 3.11+ / PySide6）: 操作GUI `coco-operator`・シミュレータ `coco-sim`・ビジョン `coco-vision` と共通ライブラリ | `pc/CLAUDE.md` |
-| `firmware/` | ESP32 ファームウェア（PlatformIO / Arduino）。**未着手** | `firmware/CLAUDE.md` |
+| `firmware/` | ESP32（XIAO ESP32-C3）ファームウェア（PlatformIO / Arduino）。実装済み・実機の受入試験はこれから | `firmware/CLAUDE.md` |
 | `docs/` | 共通の設計文書。`protocol.md` と `firmware_spec.md` が PC ⇄ ファームの契約 | — |
 | `docs/study/` | 班員向けの学習資料（口頭試問対策）。`mkdocs.yml` で Web サイト化し GitHub Pages に公開 | 下の「学習資料」 |
 | `.github/` | CI（`pc/` の lint + test を Ubuntu/macOS/Windows で） | — |
