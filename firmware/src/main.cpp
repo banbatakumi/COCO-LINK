@@ -19,7 +19,9 @@ constexpr float G_M_S2 = 9.80665F;
 constexpr float ENCODER_COUNTS = 4096.0F;
 constexpr float VELOCITY_LPF_ALPHA = 0.3F;
 // 換算範囲の端に張り付いている間（ADC の頭打ちなどで角度が読めない区間）は角速度を保持する（spec §5.1）
-constexpr int16_t ENC_EDGE_RAW = 8;
+constexpr int16_t ENC_EDGE_RAW = 40;           // 端とみなす幅 [count]（約 1%）
+constexpr int16_t ENC_CLIP_MAX_STEP = 10;      // 端でこれ以下しか動かなければ「張り付き」[count/周期]
+constexpr float ENC_LEARN_MIN_SPAN_MV = 1000;  // 観測範囲がこれ未満の間は既定の 10〜90% で換算する
 constexpr uint32_t ENC_CLIP_HOLD_MS = 300;
 constexpr float STOP_W_EPS = 0.05F;
 constexpr float DEFAULT_BATTERY_V = 4.8F;
@@ -74,8 +76,8 @@ struct EncoderData {
   int32_t count = 0;
   int16_t prev_raw = -1;
   bool fault = false;
-  float min_mv = config::AS5600_SUPPLY_MV * config::AS5600_MIN_RATIO;  // 換算範囲（観測値で広げる）
-  float max_mv = config::AS5600_SUPPLY_MV * config::AS5600_MAX_RATIO;
+  float min_mv = 0;  // 観測した電圧の最小・最大（min_mv > max_mv は未観測）
+  float max_mv = -1;
   bool clipped = false;           // 換算範囲の端で値が動いていない
   uint32_t clip_since_ms = 0;     // clipped になった時刻（0 = 張り付いていない）
 };
@@ -455,13 +457,24 @@ bool readEncoder(EncoderData& encoder, uint8_t pin, float direction) {
     return false;
   }
   encoder.fault = false;
-  // 換算範囲の自動学習: 実際の出力範囲（0〜100% 出力設定や ADC の頭打ち）に合わせて広げる
-  encoder.min_mv = fminf(encoder.min_mv, millivolts);
-  encoder.max_mv = fmaxf(encoder.max_mv, millivolts);
-  const float scaled = clampf((millivolts - encoder.min_mv) / (encoder.max_mv - encoder.min_mv), 0, 1);
+  // 換算範囲の自動学習: 観測した電圧の最小〜最大を 0〜4095 に割り当てる（0〜100% 出力設定や ADC の頭打ちに追従）。
+  // 1 回転して観測範囲が十分広がるまでは既定の 10〜90% を使う
+  if (encoder.min_mv > encoder.max_mv) {
+    encoder.min_mv = encoder.max_mv = millivolts;
+  } else {
+    encoder.min_mv = fminf(encoder.min_mv, millivolts);
+    encoder.max_mv = fmaxf(encoder.max_mv, millivolts);
+  }
+  float lo = config::AS5600_SUPPLY_MV * config::AS5600_MIN_RATIO;
+  float hi = config::AS5600_SUPPLY_MV * config::AS5600_MAX_RATIO;
+  if (encoder.max_mv - encoder.min_mv >= ENC_LEARN_MIN_SPAN_MV) {
+    lo = encoder.min_mv;
+    hi = encoder.max_mv;
+  }
+  const float scaled = clampf((millivolts - lo) / (hi - lo), 0, 1);
   const int16_t raw = static_cast<int16_t>(lroundf(scaled * (ENCODER_COUNTS - 1)));
-  encoder.clipped = raw == encoder.prev_raw &&
-                    (raw <= ENC_EDGE_RAW || raw >= static_cast<int16_t>(ENCODER_COUNTS) - 1 - ENC_EDGE_RAW);
+  const bool at_edge = raw <= ENC_EDGE_RAW || raw >= static_cast<int16_t>(ENCODER_COUNTS) - 1 - ENC_EDGE_RAW;
+  encoder.clipped = encoder.prev_raw >= 0 && at_edge && abs(raw - encoder.prev_raw) <= ENC_CLIP_MAX_STEP;
   if (encoder.prev_raw >= 0) {
     int16_t delta = raw - encoder.prev_raw;
     if (delta > 2047) delta -= 4096;
