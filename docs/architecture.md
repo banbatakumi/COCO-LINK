@@ -9,7 +9,7 @@ COCO-LINK/
 ├── pc/         PC 側ソフト（Python）: 操作GUI・シミュレータ・ビジョンと共通ライブラリ coco_link
 │   ├── pyproject.toml, src/coco_link/, tests/, tools/, config/, scenarios/
 │   └── CLAUDE.md   PC 側の開発ガイド
-├── firmware/   ESP32 ファームウェア（PlatformIO / Arduino。未着手）
+├── firmware/   ESP32 ファームウェア（PlatformIO / Arduino。XIAO ESP32-C3 向けに実装済み）
 │   └── CLAUDE.md   ファーム側の開発ガイド
 ├── docs/       共通の設計文書（★protocol.md と firmware_spec.md が PC ⇄ ファームの契約）
 ├── .github/    CI
