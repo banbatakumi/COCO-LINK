@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+import threading
 import types
 import typing
 from dataclasses import dataclass
@@ -15,7 +16,7 @@ from functools import cache
 from typing import Any
 
 from ..common.clock import monotonic_ms
-from .messages import MESSAGE_TYPES, PROTOCOL_VERSION, Message
+from .messages import MESSAGE_TYPES, PROTOCOL_VERSION, DetectedObject, Message, WorldState
 
 MAX_DATAGRAM = 1400  # byte (docs/protocol.md §1)
 
@@ -58,12 +59,16 @@ def _to_jsonable(obj: Any) -> Any:
     return obj
 
 
-def encode(msg: Message, src: str, seq: int = 0, t_ms: int | None = None) -> bytes:
+def _envelope_dict(msg: Message, src: str, seq: int, t_ms: int) -> dict[str, Any]:
     body = _to_jsonable(msg)
-    data = {"v": PROTOCOL_VERSION, "type": msg.TYPE, "src": src, "seq": seq & 0xFFFFFFFF,
-            "t_ms": (monotonic_ms() if t_ms is None else t_ms) & 0xFFFFFFFF}
+    data = {"v": PROTOCOL_VERSION, "type": msg.TYPE, "src": src, "seq": seq & 0xFFFFFFFF, "t_ms": t_ms & 0xFFFFFFFF}
     # Message 自身の None (melody 等の省略可能フィールド) は送らない
     data.update({k: v for k, v in body.items() if v is not None or k.startswith("us_")})
+    return data
+
+
+def encode(msg: Message, src: str, seq: int = 0, t_ms: int | None = None) -> bytes:
+    data = _envelope_dict(msg, src, seq, monotonic_ms() if t_ms is None else t_ms)
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(raw) > MAX_DATAGRAM:
         raise ProtocolError(f"message too large: {len(raw)} bytes ({msg.TYPE})")
@@ -84,9 +89,15 @@ def _strip_optional(tp):
     return tp
 
 
+def _is_optional(tp) -> bool:
+    return typing.get_origin(tp) in (typing.Union, types.UnionType) and type(None) in typing.get_args(tp)
+
+
 def _from_jsonable(tp, value):
     if value is None:
-        return None
+        if tp is Any or _is_optional(tp):
+            return None
+        raise ProtocolError("null is not allowed here")
     tp = _strip_optional(tp)
     if dataclasses.is_dataclass(tp):
         if not isinstance(value, dict):
@@ -106,7 +117,9 @@ def _from_jsonable(tp, value):
     if origin is dict:
         if not isinstance(value, dict):
             raise ProtocolError("expected object")
-        return dict(value)
+        args = typing.get_args(tp)
+        val_tp = args[1] if len(args) == 2 else Any
+        return {str(k): _from_jsonable(val_tp, v) for k, v in value.items()}
     if tp is float:
         if not isinstance(value, int | float) or isinstance(value, bool):
             raise ProtocolError(f"expected number, got {value!r}")
@@ -116,25 +129,92 @@ def _from_jsonable(tp, value):
             raise ProtocolError(f"expected integer, got {value!r}")
         return int(value)
     if tp is str:
-        return str(value)
+        if not isinstance(value, str):
+            raise ProtocolError(f"expected string, got {value!r}")
+        return value
+    if tp is bool:
+        if not isinstance(value, bool):
+            raise ProtocolError(f"expected boolean, got {value!r}")
+        return value
     return value
 
 
+def _reject_constant(name: str):
+    raise ProtocolError(f"non-finite number: {name}")
+
+
+def _envelope_int(data: dict, key: str) -> int:
+    v = data.get(key, 0)
+    if not isinstance(v, int) or isinstance(v, bool):
+        raise ProtocolError(f"envelope {key} must be integer, got {v!r}")
+    return v
+
+
 def decode(raw: bytes) -> Envelope:
-    """バイト列を解析する. 不正なら ProtocolError、未知 type も ProtocolError."""
+    """バイト列を解析する. 不正なものはすべて ProtocolError（それ以外の例外は出さない）.
+
+    NaN / Infinity、エンベロープの型違い、フィールドの型違い、未知 type も ProtocolError。
+    受信スレッドが想定外の例外で止まらないようにするため、ここで型を全部確かめる (PROJECT_REVIEW B2)。
+    """
     try:
-        data = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as e:
         raise ProtocolError(f"invalid json: {e}") from e
     if not isinstance(data, dict):
         raise ProtocolError("not an object")
-    if data.get("v") != PROTOCOL_VERSION:
-        raise ProtocolError(f"unsupported version: {data.get('v')}")
-    cls = MESSAGE_TYPES.get(data.get("type", ""))
+    if data.get("v") != PROTOCOL_VERSION or isinstance(data.get("v"), bool):
+        raise ProtocolError(f"unsupported version: {data.get('v')!r}")
+    mtype = data.get("type", "")
+    if not isinstance(mtype, str):
+        raise ProtocolError(f"type must be string, got {mtype!r}")
+    cls = MESSAGE_TYPES.get(mtype)
     if cls is None:
-        raise ProtocolError(f"unknown type: {data.get('type')}")
-    msg = _from_jsonable(cls, {k: v for k, v in data.items() if k not in ("v", "type", "src", "seq", "t_ms")})
-    return Envelope(msg=msg, src=str(data.get("src", "")), seq=int(data.get("seq", 0)), t_ms=int(data.get("t_ms", 0)))
+        raise ProtocolError(f"unknown type: {mtype}")
+    src = data.get("src", "")
+    if not isinstance(src, str):
+        raise ProtocolError(f"src must be string, got {src!r}")
+    seq, t_ms = _envelope_int(data, "seq"), _envelope_int(data, "t_ms")
+    try:
+        msg = _from_jsonable(cls, {k: v for k, v in data.items() if k not in ("v", "type", "src", "seq", "t_ms")})
+    except ProtocolError:
+        raise
+    except (TypeError, ValueError, OverflowError) as e:
+        raise ProtocolError(f"invalid field: {e}") from e
+    return Envelope(msg=msg, src=src, seq=seq, t_ms=t_ms)
+
+
+def fit_world_state(ws: WorldState, limit: int = MAX_DATAGRAM, src: str = "vision") -> WorldState:
+    """world_state が limit byte に収まるように要素を削る (docs/protocol.md §5.3).
+
+    1. まず座標を mm（小数 3 桁）に丸める
+    2. それでも大きければ、面積の小さい物体から削り、次に conf の低いロボットから削る
+    元の ws は変更しない。
+    """
+    def size(w: WorldState) -> int:
+        return len(json.dumps(_envelope_dict(w, src, 0xFFFFFFFF, 0xFFFFFFFF), separators=(",", ":")).encode())
+
+    if size(ws) <= limit:
+        return ws
+    r3 = lambda v: round(v, 3)  # noqa: E731
+    out = dataclasses.replace(
+        ws,
+        robots=[dataclasses.replace(d, x=r3(d.x), y=r3(d.y), th=r3(d.th)) for d in ws.robots],
+        persons=[DetectedObject(r3(o.x), r3(o.y), r3(o.r)) for o in ws.persons],
+        obstacles=[DetectedObject(r3(o.x), r3(o.y), r3(o.r)) for o in ws.obstacles],
+        cargo=[DetectedObject(r3(o.x), r3(o.y), r3(o.r)) for o in ws.cargo])
+    while size(out) > limit:
+        objs = [(o.r, name, o) for name in ("persons", "obstacles", "cargo") for o in getattr(out, name)]
+        if objs:
+            _, name, smallest = min(objs, key=lambda t: t[0])
+            lst = list(getattr(out, name))
+            lst.remove(smallest)
+            out = dataclasses.replace(out, **{name: lst})
+        elif out.robots:
+            worst = min(out.robots, key=lambda d: d.conf)
+            out = dataclasses.replace(out, robots=[d for d in out.robots if d is not worst])
+        else:
+            break
+    return out
 
 
 class Sender:
@@ -143,8 +223,10 @@ class Sender:
     def __init__(self, src: str):
         self.src = src
         self._seq = 0
+        self._lock = threading.Lock()     # 制御スレッドと GUI スレッドから同時に送られるため
 
     def encode(self, msg: Message, t_ms: int | None = None) -> bytes:
-        raw = encode(msg, self.src, self._seq, t_ms)
-        self._seq = (self._seq + 1) & 0xFFFFFFFF
+        with self._lock:
+            raw = encode(msg, self.src, self._seq, t_ms)
+            self._seq = (self._seq + 1) & 0xFFFFFFFF
         return raw

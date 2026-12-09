@@ -219,3 +219,35 @@ def test_stale_check_resets_on_new_source_and_seq_wrap():
     run(fw, plant, 0.5)                                        # ウォッチドッグ時間以上空いた
     fw.handle_message(m.CmdVel(vx=0.05), seq=0, src=("192.168.0.10", 50001))
     assert fw._cmd_vx == 0.05
+
+
+# ---------------------------------------------------------------- 指令切替時の急発進防止 (spec §5.3)
+def test_wheel_then_watchdog_does_not_jump():
+    """cmd_vel → cmd_wheel(0,0) → 指令途絶 で、古い目標速度から急発進しない."""
+    fw, plant = make()
+    for _ in range(20):
+        fw.handle_message(m.CmdVel(vx=0.3, wz=0.0))
+        run(fw, plant, 0.05)
+    for _ in range(10):
+        fw.handle_message(m.CmdWheel(0.0, 0.0))
+        run(fw, plant, 0.05)
+    peak = 0.0
+    for _ in range(80):     # 0.8 s: ウォッチドッグで IDLE へ
+        run(fw, plant, DT)
+        peak = max(peak, abs(fw.applied[0]), abs(fw.applied[1]))
+    assert fw.state == m.STATE_IDLE
+    assert peak < 0.2
+    assert abs(plant.vx) < 0.02
+
+
+def test_wheel_to_vel_starts_from_current_speed():
+    fw, plant = make()
+    for _ in range(20):
+        fw.handle_message(m.CmdVel(vx=0.3, wz=0.0))
+        run(fw, plant, 0.05)
+    for _ in range(10):
+        fw.handle_message(m.CmdWheel(0.0, 0.0))
+        run(fw, plant, 0.05)
+    fw.handle_message(m.CmdVel(vx=0.0, wz=0.0))
+    run(fw, plant, 0.2)
+    assert max(abs(fw.applied[0]), abs(fw.applied[1])) < 0.05

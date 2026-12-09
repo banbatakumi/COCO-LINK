@@ -131,9 +131,10 @@ class WheelController:
         self.stall_t = 0.0        # 固着条件が成立している継続時間 [s]
         self.stalled = False      # エンコーダ固着と判定済み（ラッチ。停止しても保持）
 
-    def reset(self) -> None:
+    def reset(self, ref: float = 0.0) -> None:
+        """内部状態を初期化する. ref は目標値フィルタの初期値（指令切替時は現在の角速度を入れる）."""
         self.integral = 0.0
-        self.ref_filt = 0.0
+        self.ref_filt = ref
         self.stall_t = 0.0
 
     def update_stall(self, u: float, w: float, dt: float, p: dict[str, float]) -> None:
@@ -305,16 +306,16 @@ class FirmwareModel:
                 self._cmd_src, self._cmd_seq = src, seq
             if st in (m.STATE_IDLE, m.STATE_RUNNING):
                 if isinstance(msg, m.Stop):
-                    self._mode = "vel"
+                    self._switch_mode("vel")
                     self._cmd_vx = self._cmd_wz = 0.0
                     self.state = m.STATE_IDLE
                     self._last_cmd_t = self.t
                 else:
                     if isinstance(msg, m.CmdVel):
-                        self._mode = "vel"
+                        self._switch_mode("vel")
                         self._cmd_vx, self._cmd_wz = msg.vx, msg.wz
                     else:
-                        self._mode = "wheel"
+                        self._switch_mode("wheel")
                         self._cmd_duty = (clamp(msg.left, -1, 1), clamp(msg.right, -1, 1))
                     self._last_cmd_t = self.t
                     self.state = m.STATE_RUNNING
@@ -412,6 +413,21 @@ class FirmwareModel:
         self.state = m.STATE_ESTOP
         self._stop_motion()
 
+    def _switch_mode(self, mode: str) -> None:
+        """指令の種類が変わるとき、加速度制限後の目標と PI を「いまの推定角速度」で初期化する (spec §5.3).
+
+        cmd_wheel の間は目標と PI が更新されないので、初期化しないと cmd_vel/stop/ウォッチドッグへ
+        切り替えた直後に古い目標速度からランプが始まり、止まるはずが急発進する。
+        開ループ（wheel_fb=0 または固着中）では推定角速度を信用できないので 0 から始める。
+        """
+        if mode == self._mode:
+            return
+        self._mode = mode
+        w0 = list(self._omega) if self.feedback_enabled() else [0.0, 0.0]
+        self._w_target = w0
+        for c, w in zip(self._ctrl, w0, strict=True):
+            c.reset(w)
+
     def _stop_motion(self) -> None:
         self._mode = "none"
         self._cmd_vx = self._cmd_wz = 0.0
@@ -428,7 +444,7 @@ class FirmwareModel:
         # ウォッチドッグ (spec §4)
         if self.state == m.STATE_RUNNING and (self.t - self._last_cmd_t) * 1000.0 > p["watchdog_ms"]:
             self.state = m.STATE_IDLE
-            self._mode = "vel"
+            self._switch_mode("vel")
             self._cmd_vx = self._cmd_wz = 0.0
         # 低電圧 (spec §4)
         if self.state in (m.STATE_IDLE, m.STATE_RUNNING):
