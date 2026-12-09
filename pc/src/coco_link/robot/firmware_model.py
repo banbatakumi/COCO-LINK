@@ -20,6 +20,8 @@ FW_VERSION = "ref-1.0"
 CONTROL_HZ = 100.0          # ctrl_task 周期 (spec §2.3)
 ENC_COUNTS = 4096           # AS5600 12bit
 VEL_LPF_ALPHA = 0.3         # 角速度推定の一次ローパス (spec §5.1)
+ENC_EDGE_RAW = 8            # raw がこの幅で換算範囲の端に張り付いていたら角速度を保持 (spec §5.1)
+ENC_CLIP_HOLD_S = 0.3
 STOP_W_EPS = 0.05           # これ未満の目標角速度は停止扱い [rad/s] (spec §5.3)
 LOW_BATT_HOLD_S = 2.0       # spec §4
 LOW_BATT_HYST_V = 0.2
@@ -213,6 +215,7 @@ class FirmwareModel:
         self.stale_count = 0                  # 破棄した古い走行指令の数
         # 車輪
         self._enc = (EncoderUnwrapper(), EncoderUnwrapper())
+        self._clip_t = [0.0, 0.0]   # 換算範囲の端に張り付いている時間 [s]
         self._theta = [0.0, 0.0]
         self._omega = [0.0, 0.0]
         self._w_target = [0.0, 0.0]           # 加速度制限後の目標
@@ -348,10 +351,13 @@ class FirmwareModel:
         self.batt_v = self._batt_filter
         # ---- エンコーダ (spec §5.1)
         for i, (raw, key) in enumerate(((sensors.enc_raw_l, "enc_dir_l"), (sensors.enc_raw_r, "enc_dir_r"))):
+            clipped = raw == self._enc[i].prev and (raw <= ENC_EDGE_RAW or raw >= ENC_COUNTS - 1 - ENC_EDGE_RAW)
             cnt = self._enc[i].update(raw)
             th = p[key] * cnt * 2.0 * math.pi / ENC_COUNTS
-            w_raw = (th - self._theta[i]) / dt if dt > 0 else 0.0
-            self._omega[i] += VEL_LPF_ALPHA * (w_raw - self._omega[i])
+            self._clip_t[i] = self._clip_t[i] + dt if clipped else 0.0
+            if not (clipped and self._clip_t[i] <= ENC_CLIP_HOLD_S):   # 張り付き中は角速度を保持
+                w_raw = (th - self._theta[i]) / dt if dt > 0 else 0.0
+                self._omega[i] += VEL_LPF_ALPHA * (w_raw - self._omega[i])
             self._theta[i] = th
         # ---- 状態遷移
         self._update_state()
