@@ -74,3 +74,52 @@ def test_vision_window(qapp):
     qapp.processEvents()
     assert worker.latest()[1].calibrated
     w.close()
+
+
+def test_launcher_build_command():
+    import sys
+    from pathlib import Path
+
+    from coco_link.apps.launcher.main_window import LaunchOptions, build_command
+
+    py = [sys.executable, "-u", "-m"]
+    assert build_command("operator") == [*py, "coco_link.apps.operator"]
+    assert build_command("operator", LaunchOptions(record=True))[-1] == "--record"
+    scen = Path("scenarios/demo_formation.yaml")
+    assert build_command("sim", LaunchOptions(scenario=scen, robots=2, headless=True)) == [
+        *py, "coco_link.apps.simulator", "--scenario", str(scen), "--robots", "2", "--headless"]
+    assert build_command("vision")[-1] == "--synthetic"
+    assert build_command("vision", LaunchOptions(camera=1))[-2:] == ["--camera", "1"]
+
+
+def test_launcher_window(qapp):
+    from coco_link.apps.launcher.main_window import LauncherWindow
+
+    w = LauncherWindow()
+    w.show()
+    items = [w.scenario_combo.itemText(i) for i in range(w.scenario_combo.count())]
+    assert "scenarios/demo_formation.yaml" in items
+    assert w.options().scenario is not None
+    assert not w.grab().isNull()
+    assert w.running_apps() == []
+    w.close()
+
+
+def test_launcher_runs_child_process(qapp):
+    """ヘッドレス sim を実際に子プロセス起動し、終了とログ取得を確認する."""
+    import time
+
+    from coco_link.apps.launcher.main_window import LauncherWindow, LaunchOptions
+
+    w = LauncherWindow()
+    row = w.rows["sim"]
+    row.start(LaunchOptions(headless=True, robots=1, extra=["--quit-after", "0.5"]))
+    deadline = time.monotonic() + 30
+    while row.running() and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(0.02)
+    qapp.processEvents()
+    assert not row.running()
+    assert row.proc.exitCode() == 0
+    assert "running headless" in w.log_view.toPlainText()
+    w.close()
